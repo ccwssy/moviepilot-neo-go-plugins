@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"syscall"
@@ -34,6 +35,11 @@ const (
 	// 外部响应读取上限，防止异常响应打爆内存护栏。
 	maxJSONResponseBytes = 4 << 20
 	maxImageBytes        = 20 << 20
+
+	// skipCacheMaxEntries 跳过缓存容量上限（超出按时间淘汰最旧的一半）。
+	skipCacheMaxEntries = 2000
+	// scanSampleCap 汇总日志中每类样本展示数量上限。
+	scanSampleCap = 5
 )
 
 var (
@@ -58,6 +64,7 @@ type Config struct {
 	DownloadImages   bool   `json:"download_images"`
 	CoverType        string `json:"cover_type"`
 	SkipExisting     bool   `json:"skip_existing"`
+	SkipRepeatCache  bool   `json:"skip_repeat_cache"`
 	WriteNFO         bool   `json:"write_nfo"`
 	RefreshEmby      bool   `json:"refresh_emby"`
 	EmbyPathMap      string `json:"emby_path_map"`
@@ -98,11 +105,40 @@ type MetaMovie struct {
 }
 
 type scanSummary struct {
-	Scanned   int `json:"scanned"`
-	Matched   int `json:"matched"`
-	Organized int `json:"organized"`
-	Skipped   int `json:"skipped"`
-	Failed    int `json:"failed"`
+	Scanned       int   `json:"scanned"`
+	Matched       int   `json:"matched"`
+	Organized     int   `json:"organized"`
+	Skipped       int   `json:"skipped"`
+	SkippedCached int   `json:"skipped_cached"`
+	Failed        int   `json:"failed"`
+	ElapsedMs     int64 `json:"elapsed_ms"`
+}
+
+// skipCacheEntry 记录「已跳过」源文件的指纹缓存值（番号 + 最近时间），避免每轮重复查 MetaTube 和刷日志。
+type skipCacheEntry struct {
+	Number string `json:"number"`
+	Time   int64  `json:"time"`
+}
+
+// scanTrace 汇总单次扫描内的逐条明细，最终只打一条汇总日志（Warn/失败仍逐条输出）。
+type scanTrace struct {
+	skipSamples     []string
+	organizedSample []string
+	refreshed       int
+	lastSkipNum     string
+	lastOrganized   string
+}
+
+func (t *scanTrace) addSample(list *[]string, s string) {
+	if t == nil || s == "" || len(*list) >= scanSampleCap {
+		return
+	}
+	for _, x := range *list {
+		if x == s {
+			return
+		}
+	}
+	*list = append(*list, s)
 }
 
 type Plugin struct {
@@ -126,7 +162,7 @@ func (p *Plugin) Manifest() pluginsdk.Manifest {
 		APIVersion:       pluginsdk.CurrentAPIVersion,
 		ID:               pluginID,
 		Name:             "番号刮削整理",
-		Version:          "1.0.5",
+		Version:          "1.0.6",
 		Runtime:          pluginsdk.RuntimeBinary,
 		Binary:           "metascraper",
 		StorageNamespace: pluginID,
@@ -154,7 +190,7 @@ func (p *Plugin) currentConfig() Config {
 }
 
 func configFromMap(m map[string]any) Config {
-	var c Config
+	c := Config{SkipRepeatCache: true}
 	if m == nil {
 		return c
 	}
@@ -168,6 +204,9 @@ func configFromMap(m map[string]any) Config {
 	c.DownloadImages = asBool(m["download_images"])
 	c.CoverType = asString(m["cover_type"])
 	c.SkipExisting = asBool(m["skip_existing"])
+	if _, ok := m["skip_repeat_cache"]; ok {
+		c.SkipRepeatCache = asBool(m["skip_repeat_cache"])
+	}
 	c.WriteNFO = asBool(m["write_nfo"])
 	c.RefreshEmby = asBool(m["refresh_emby"])
 	c.EmbyPathMap = asString(m["emby_path_map"])
@@ -218,6 +257,7 @@ func (p *Plugin) cfgToMap(c Config) map[string]any {
 		"download_images":   c.DownloadImages,
 		"cover_type":        c.CoverType,
 		"skip_existing":     c.SkipExisting,
+		"skip_repeat_cache": c.SkipRepeatCache,
 		"write_nfo":         c.WriteNFO,
 		"refresh_emby":      c.RefreshEmby,
 		"emby_path_map":     c.EmbyPathMap,
@@ -279,6 +319,7 @@ func (p *Plugin) UISchema(_ context.Context) (*pluginsdk.UISchema, error) {
 							{Key: "download_images", Label: "下载海报/背景图", Type: "boolean", Default: cfg.DownloadImages},
 							{Key: "write_nfo", Label: "写入 NFO", Type: "boolean", Default: cfg.WriteNFO},
 							{Key: "skip_existing", Label: "目标库已有番号时跳过", Type: "boolean", Default: cfg.SkipExisting},
+							{Key: "skip_repeat_cache", Label: "跳过已存在记忆（同文件不重复处理）", Type: "boolean", Default: cfg.SkipRepeatCache, Help: "源文件未变化且上次扫描已跳过（目标库已有番号）的，后续扫描直接跳过、不再查 MetaTube 也不打明细日志；源文件修改或新增会重新处理"},
 							{Key: "refresh_emby", Label: "整理后刷新 Emby 路径", Type: "boolean", Default: cfg.RefreshEmby},
 							{Key: "emby_path_map", Label: "Emby 路径映射（插件路径前缀:Emby路径前缀，每行一对）", Type: "textarea", Default: cfg.EmbyPathMap, Placeholder: "/data/movies/library:/data/library", Help: "宿主按 Emby 侧路径校验媒体库根；每行把插件侧路径前缀替换为 Emby 侧路径前缀"},
 							{Key: "translate_enabled", Label: "翻译标题（MetaTube /v1/translate）", Type: "boolean", Default: cfg.TranslateEnabled},
@@ -466,6 +507,10 @@ func (p *Plugin) scan(ctx context.Context, manual bool) (scanSummary, error) {
 	exts := parseExts(cfg.Extensions)
 	history := p.loadHistory(ctx)
 	changed := false
+	startedAt := time.Now()
+	tr := &scanTrace{}
+	skipCache := p.loadSkipCache()
+	skipCacheChanged := false
 	for _, pair := range pairs {
 		if _, err := os.Stat(pair.Src); err != nil {
 			p.logWarn("源目录不可访问", map[string]any{"src": pair.Src, "error": err.Error()})
@@ -492,13 +537,30 @@ func (p *Plugin) scan(ctx context.Context, manual bool) (scanSummary, error) {
 				return nil
 			}
 			sum.Matched++
-			res := p.processFile(ctx, cfg, pair, fp, stem, ext, &history)
+			// 跳过缓存：源文件指纹（路径+大小+mtime）未变的已知跳过项，直接计数不再查 MetaTube、不再打明细。
+			cacheKey := ""
+			if cfg.SkipRepeatCache {
+				if info, ierr := d.Info(); ierr == nil {
+					cacheKey = skipCacheKey(fp, info)
+					if ent, ok := skipCache[cacheKey]; ok {
+						sum.Skipped++
+						sum.SkippedCached++
+						tr.addSample(&tr.skipSamples, ent.Number)
+						return nil
+					}
+				}
+			}
+			res := p.processFile(ctx, cfg, pair, fp, stem, ext, &history, tr)
 			switch res {
 			case resultOrganized:
 				sum.Organized++
 				changed = true
 			case resultSkipped:
 				sum.Skipped++
+				if cfg.SkipRepeatCache && cacheKey != "" && tr.lastSkipNum != "" {
+					skipCache[cacheKey] = skipCacheEntry{Number: tr.lastSkipNum, Time: time.Now().Unix()}
+					skipCacheChanged = true
+				}
 			default:
 				sum.Failed++
 			}
@@ -508,9 +570,89 @@ func (p *Plugin) scan(ctx context.Context, manual bool) (scanSummary, error) {
 	if sum.Matched > 0 {
 		p.saveHistory(ctx, history)
 	}
+	if skipCacheChanged {
+		p.saveSkipCache(skipCache)
+	}
 	_ = changed
-	p.logInfo(fmt.Sprintf("扫描结束: scanned=%d matched=%d organized=%d skipped=%d failed=%d manual=%v", sum.Scanned, sum.Matched, sum.Organized, sum.Skipped, sum.Failed, manual), nil)
+	sum.ElapsedMs = time.Since(startedAt).Milliseconds()
+	// 汇总为单条 INFO（与「定时巡检」完成日志同风格），逐条明细只在 Warn/失败时输出。
+	p.logInfo(buildScanSummary(sum, manual, tr), map[string]any{
+		"scanned": sum.Scanned, "matched": sum.Matched, "organized": sum.Organized,
+		"skipped": sum.Skipped, "skipped_cached": sum.SkippedCached, "failed": sum.Failed,
+		"elapsed_ms": sum.ElapsedMs, "manual": manual,
+	})
 	return sum, nil
+}
+
+func buildScanSummary(sum scanSummary, manual bool, tr *scanTrace) string {
+	trigger := "定时"
+	if manual {
+		trigger = "手动"
+	}
+	msg := fmt.Sprintf("[MetaScraper]%s扫描完成：扫描 %d 个文件，命中番号 %d，整理 %d，跳过 %d（缓存命中 %d），失败 %d（耗时 %.1fs）",
+		trigger, sum.Scanned, sum.Matched, sum.Organized, sum.Skipped, sum.SkippedCached, sum.Failed, float64(sum.ElapsedMs)/1000)
+	if tr != nil {
+		if len(tr.skipSamples) > 0 {
+			msg += "；跳过样本：" + strings.Join(tr.skipSamples, "、")
+		}
+		if len(tr.organizedSample) > 0 {
+			msg += "；整理：" + strings.Join(tr.organizedSample, "、")
+			if tr.refreshed > 0 {
+				msg += fmt.Sprintf("（刷新 Emby %d 次）", tr.refreshed)
+			}
+		}
+	}
+	return msg
+}
+
+func skipCacheKey(fp string, info os.FileInfo) string {
+	return fmt.Sprintf("%s|%d|%d", filepath.Clean(fp), info.Size(), info.ModTime().UnixNano())
+}
+
+func (p *Plugin) skipCacheFilePath() string {
+	return filepath.Join(p.dataDir, "skip_cache.json")
+}
+
+func (p *Plugin) loadSkipCache() map[string]skipCacheEntry {
+	m := map[string]skipCacheEntry{}
+	if p.dataDir == "" {
+		return m
+	}
+	raw, err := os.ReadFile(p.skipCacheFilePath())
+	if err != nil {
+		return m
+	}
+	var parsed map[string]skipCacheEntry
+	if json.Unmarshal(raw, &parsed) != nil || parsed == nil {
+		return m
+	}
+	return parsed
+}
+
+func (p *Plugin) saveSkipCache(m map[string]skipCacheEntry) {
+	if p.dataDir == "" {
+		return
+	}
+	if len(m) > skipCacheMaxEntries {
+		keys := make([]string, 0, len(m))
+		for k := range m {
+			keys = append(keys, k)
+		}
+		sort.Slice(keys, func(i, j int) bool { return m[keys[i]].Time < m[keys[j]].Time })
+		cut := len(m) - skipCacheMaxEntries/2
+		for i := 0; i < cut; i++ {
+			delete(m, keys[i])
+		}
+	}
+	raw, err := json.MarshalIndent(m, "", "  ")
+	if err != nil {
+		return
+	}
+	tmp := p.skipCacheFilePath() + ".tmp"
+	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+		return
+	}
+	_ = os.Rename(tmp, p.skipCacheFilePath())
 }
 
 type processResult int
@@ -541,7 +683,11 @@ func normalizeNumber(s string) string {
 	return s
 }
 
-func (p *Plugin) processFile(ctx context.Context, cfg Config, pair DirPair, srcPath, stem, ext string, history *[]HistoryEntry) processResult {
+func (p *Plugin) processFile(ctx context.Context, cfg Config, pair DirPair, srcPath, stem, ext string, history *[]HistoryEntry, tr *scanTrace) processResult {
+	if tr != nil {
+		tr.lastSkipNum = ""
+		tr.lastOrganized = ""
+	}
 	baseName := filepath.Base(srcPath)
 	coreNumber := stripNumberTag(stem)
 	results, err := p.metatubeSearch(ctx, cfg, coreNumber)
@@ -626,7 +772,12 @@ func (p *Plugin) processFile(ctx context.Context, cfg Config, pair DirPair, srcP
 	taggedNumber := numClean + suffixTag
 
 	if cfg.SkipExisting && existingContains(pair.Dst, numClean) {
-		p.logInfo(fmt.Sprintf("跳过已存在: %s (番号 %s 已在目标库)", baseName, numClean), nil)
+		if tr != nil {
+			tr.lastSkipNum = numClean
+			tr.addSample(&tr.skipSamples, numClean)
+		} else {
+			p.logInfo(fmt.Sprintf("跳过已存在: %s (番号 %s 已在目标库)", baseName, numClean), nil)
+		}
 		return resultSkipped
 	}
 
@@ -642,7 +793,12 @@ func (p *Plugin) processFile(ctx context.Context, cfg Config, pair DirPair, srcP
 	newName := taggedNumber + ext
 	destPath := filepath.Join(destDir, newName)
 	if _, err := os.Stat(destPath); err == nil {
-		p.logInfo(fmt.Sprintf("跳过已存在文件: %s", destPath), nil)
+		if tr != nil {
+			tr.lastSkipNum = numClean
+			tr.addSample(&tr.skipSamples, numClean)
+		} else {
+			p.logInfo(fmt.Sprintf("跳过已存在文件: %s", destPath), nil)
+		}
 		return resultSkipped
 	}
 	if err := os.MkdirAll(destDir, 0o755); err != nil {
@@ -670,11 +826,18 @@ func (p *Plugin) processFile(ctx context.Context, cfg Config, pair DirPair, srcP
 			Path: refreshPath,
 		}); err != nil {
 			p.logWarn("刷新 Emby 路径失败: "+refreshPath+" -> "+err.Error(), map[string]any{"path": refreshPath, "local_path": destDir})
+		} else if tr != nil {
+			tr.refreshed++
 		} else {
 			p.logInfo("已刷新 Emby 路径: "+refreshPath, nil)
 		}
 	}
-	p.logInfo(fmt.Sprintf("番号整理完成: %s -> %s (%s)", srcPath, destPath, displayTitle), nil)
+	if tr != nil {
+		tr.lastOrganized = numClean
+		tr.addSample(&tr.organizedSample, numClean)
+	} else {
+		p.logInfo(fmt.Sprintf("番号整理完成: %s -> %s (%s)", srcPath, destPath, displayTitle), nil)
+	}
 	p.appendHistory(history, HistoryEntry{File: baseName + " -> " + newName, Title: displayTitle, Success: true, Time: time.Now().Format("2006-01-02 15:04:05")})
 	return resultOrganized
 }

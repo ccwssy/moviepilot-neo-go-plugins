@@ -1,5 +1,17 @@
 # Changelog
 
+## v1.1.0 — 2026-12-24
+
+- feat: `skip_existing` 变体感知——按「番号 + 版本标签」判重，同番号不同版本（`-C` / `-U` / `-UC` / `_restored` / `-LTX` / `-4K` 等）互不跳过，各自保留
+- feat: 文件名解析支持版本标签（`-` `_` `.` 分隔、可叠加）与站名前缀（`xx.com@`）：匹配前先剥离标签/前缀再匹配 `keyword_pattern`，标签规范化写入目标命名（如 `OHO-071-C`、`HAWA-049-RESTORED`）
+- change: 翻译 Tab 重构——「翻译方式」下拉（MetaTube 内置 / AI 翻译）取代 `ai_translate_enabled` 开关；MetaTube 组与 AI 组按选择显隐联动；「翻译标题与简介」与开关同行并受列宽限制
+- fix: DeepSeek 预填默认值按官方文档纠正——API 地址 `https://api.deepseek.com`（不带 `/v1`）、模型 `deepseek-flash`（可选 `deepseek-v4-pro`）
+- feat: 「扫描与历史」Tab 增加「最近整理记录」表格（读取 `history.json` 最近 20 条，最新在上）
+- change: 「目录与整理」「MetaTube 刮削」两 Tab 字段重排消除左右错位：同类型字段成对（开关↔开关、输入↔输入）、通栏项（textarea / col_span=2）占满整行、无单项落空；「写入 NFO」从 MetaTube 刮削 Tab 移到目录与整理 Tab
+- change: 翻译 Tab 去混排：拆成「翻译标题」「翻译简介」两个同型开关并排（新增 `translate_summary_enabled`，旧配置无此键时跟随 `translate_enabled`）；「翻译方式」与「模型名」改通栏（col_span=2），消除开关+下拉混排的高度差
+- change: 扫描汇总日志文案：计数带「部」（命中番号 N部 / 整理 N部 / 跳过 N部），「整理」段移到「跳过样本」之前
+- test: `splitStemTag` 用例、变体判重目录树、`translate_provider` 兼容推断与 UISchema 新版联动/默认值/历史行
+
 ## v1.0.9 — 2026-12-24
 
 - feat: 新增 AI 翻译（OpenAI 兼容 `/chat/completions`）：配置页「翻译」Tab 自填 API 地址 / Key / 模型名 / 系统提示词 / 额外 JSON 参数；`ai_translate_enabled` 开启后标题与简介翻译走 AI，否则走 MetaTube `/v1/translate`；API Key 掩码回显、留空保持

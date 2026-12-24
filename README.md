@@ -24,13 +24,13 @@ MoviePilot-Neo-Go Plugin API v1 插件（Go 单二进制 + UDS）：扫描番号
 ## 功能
 
 - 定时（默认每 5 分钟，Cron id `scan`）或手动触发（WebUI「立即扫描」/ MCP `scan`）
-- 读取 `dir_config` 每行 `源目录:目标目录`；只处理后缀在 `extensions` 内且文件名（去后缀）命中 `keyword_pattern` 的文件（默认 `.strm`）
-- 调 MetaTube `/v1/movies/search` → `/v1/movies/{provider}/{id}` 获取番号与元数据（保留 `-C` / `-UC` / `-uncensored` 后缀标签）
+- 读取 `dir_config` 每行 `源目录:目标目录`；只处理后缀在 `extensions` 内且文件名（去后缀）命中 `keyword_pattern` 的文件（默认 `.strm`）；匹配前会剥离版本标签（`-C` / `-U` / `-UC` / `-uncensored` / `-LTX` / `_Restored` / `_restored` / `-4K` 等，可叠加，统一规范为大写如 `-RESTORED`）与站名前缀（`xx.com@`）
+- 调 MetaTube `/v1/movies/search` → `/v1/movies/{provider}/{id}` 获取番号与元数据（版本标签规范化为 `-C` / `-U` / `-UC` / `-UNCENSORED` / `-RESTORED` / `-LTX` / `-4K` 等并保留）
 - `organize_mode`：`move`（默认）/ `copy` / `softlink`；目标路径 `目标目录/相对源目录/番号[-TAG]/番号[-TAG]<ext>`（父目录名已含番号时不建子目录）
 - 写 `番号.nfo`（title/sorttitle/plot/actors/genres/rating/year/premiered/uniqueid/art…），下载 `poster.jpg`（或 `番号-thumb.jpg`）与 `backdrop.jpg`
-- 可选标题与简介翻译：默认走 MetaTube `/v1/translate`（简介长文本按 800 字分段）；开启 `ai_translate_enabled` 后改走自填的 OpenAI 兼容 `/chat/completions` 接口
+- 可选标题与简介翻译：按 `translate_provider` 选择 `metatube`（默认，MetaTube `/v1/translate`，简介长文本按 800 字分段）或 `ai`（自填的 OpenAI 兼容 `/chat/completions`）
 - 可选整理后调宿主 `/host/v1/mediaserver/refresh` 局部刷新 Emby（需授权 `mediaserver:write`）
-- 整理历史落插件数据目录 `history.json`（保留最近 200 条）
+- 整理历史落插件数据目录 `history.json`（保留最近 200 条）；配置页「扫描与历史」Tab 展示最近 20 条（最新在上）
 - MCP 工具：`plugin_MetaScraper_scan` / `plugin_MetaScraper_status` / `plugin_MetaScraper_history`
 
 ## 配置
@@ -41,21 +41,22 @@ MoviePilot-Neo-Go Plugin API v1 插件（Go 单二进制 + UDS）：扫描番号
 |---|---|
 | `enabled` | 启用（控制定时 Cron；手动扫描不受限） |
 | `dir_config` | 每行一对 `源目录:目标目录`（填插件进程可见路径，例如宿主容器内的挂载路径） |
-| `keyword_pattern` | 番号正则（对去后缀文件名 MatchString） |
+| `keyword_pattern` | 番号正则（对去后缀文件名 MatchString；匹配前先剥离版本标签/站名前缀） |
 | `extensions` | 逗号分隔的待处理后缀，默认 `.strm` |
 | `organize_mode` | `move` / `copy` / `softlink` |
 | `metatube_url` | MetaTube 服务地址（示例 `http://metatube:8080`） |
 | `metatube_token` | 可选 Bearer Token |
 | `download_images` / `cover_type` | 是否下载海报；`primary` → `poster.jpg`、`thumb` → `番号-thumb.jpg` |
 | `write_nfo` | 是否写 `番号.nfo` |
-| `skip_existing` | 目标目录内已存在含番号的名字时跳过 |
+| `skip_existing` | 目标库已存在「同番号 + 同版本标签」时跳过（同番号不同版本 `-C`/`-U`/`_restored` 等互不跳过，各自保留） |
 | `skip_repeat_cache` | 跳过记忆（默认开）：源文件指纹未变且上次已跳过的，后续扫描直接跳过（不查 MetaTube、不打明细日志）；源文件改动/新增会重新处理。缓存文件 `skip_cache.json` |
 | `refresh_emby` | 整理后刷新 Emby 路径（需先授权 `mediaserver:write`，未授权仅告警不阻塞） |
 | `emby_path_map` | 每行 `插件路径前缀:Emby路径前缀`，把插件侧目标路径换成 Emby 媒体库侧路径（示例 `/clouddata/movies/<库名>:/clouddata/<库名>`） |
-| `translate_enabled` | 翻译开关（标题 + 简介） |
+| `translate_enabled` | 翻译标题开关（旧配置无 `translate_summary_enabled` 时简介也跟随它） |
+| `translate_summary_enabled` | 翻译简介开关（旧配置无此键时跟随 `translate_enabled`） |
 | `translate_engine` / `translate_params` | MetaTube `/v1/translate` 引擎与额外参数（默认 `GoogleFree`） |
-| `ai_translate_enabled` | 开启后标题与简介翻译改走 AI（OpenAI 兼容接口），不再走 MetaTube `/v1/translate` |
-| `ai_translate_url` / `ai_translate_api_key` / `ai_translate_model` | AI API base 地址（自动补 `/chat/completions`，也可填完整地址）/ API Key（掩码回显，留空保持）/ 模型名 |
+| `translate_provider` | 翻译方式：`metatube`（默认，MetaTube `/v1/translate`）/ `ai`（OpenAI 兼容接口）；旧配置无此键时由 `ai_translate_enabled` 推断 |
+| `ai_translate_url` / `ai_translate_api_key` / `ai_translate_model` | AI API base 地址（自动补 `/chat/completions`；DeepSeek 直接填 `https://api.deepseek.com`）/ API Key（掩码回显，留空保持）/ 模型名（DeepSeek 填 `deepseek-flash`，可选 `deepseek-v4-pro`） |
 | `ai_translate_prompt` / `ai_translate_params` | 系统提示词（留空用默认日中翻译提示）与额外请求体 JSON 对象（如 `{"thinking":{"type":"disabled"}}`） |
 
 ## 插件源（自定义加载 URL）

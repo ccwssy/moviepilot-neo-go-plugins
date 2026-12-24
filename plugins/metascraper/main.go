@@ -40,6 +40,8 @@ const (
 	skipCacheMaxEntries = 2000
 	// scanSampleCap 汇总日志中每类样本展示数量上限。
 	scanSampleCap = 5
+	// historyTableRows 配置页「扫描与历史」表格展示的最近整理记录条数。
+	historyTableRows = 20
 )
 
 var (
@@ -71,6 +73,12 @@ type Config struct {
 	TranslateEnabled bool   `json:"translate_enabled"`
 	TranslateEngine  string `json:"translate_engine"`
 	TranslateParams  string `json:"translate_params"`
+
+	// 翻译简介开关（旧配置无此键时跟随 translate_enabled）。
+	TranslateSummaryEnabled bool `json:"translate_summary_enabled"`
+
+	// 翻译方式：metatube（MetaTube /v1/translate）| ai（OpenAI 兼容接口）；旧配置无此键时由 ai_translate_enabled 推断。
+	TranslateProvider string `json:"translate_provider"`
 
 	// AI 翻译（OpenAI 兼容 /chat/completions，参数由用户在配置页自填）。
 	AITranslateEnabled bool   `json:"ai_translate_enabled"`
@@ -219,9 +227,21 @@ func configFromMap(m map[string]any) Config {
 	c.RefreshEmby = asBool(m["refresh_emby"])
 	c.EmbyPathMap = asString(m["emby_path_map"])
 	c.TranslateEnabled = asBool(m["translate_enabled"])
+	c.TranslateSummaryEnabled = c.TranslateEnabled
+	if _, ok := m["translate_summary_enabled"]; ok {
+		c.TranslateSummaryEnabled = asBool(m["translate_summary_enabled"])
+	}
 	c.TranslateEngine = asString(m["translate_engine"])
 	c.TranslateParams = asString(m["translate_params"])
-	c.AITranslateEnabled = asBool(m["ai_translate_enabled"])
+	c.TranslateProvider = strings.ToLower(asString(m["translate_provider"]))
+	if c.TranslateProvider == "" {
+		if asBool(m["ai_translate_enabled"]) {
+			c.TranslateProvider = "ai"
+		} else {
+			c.TranslateProvider = "metatube"
+		}
+	}
+	c.AITranslateEnabled = c.TranslateProvider == "ai"
 	c.AITranslateURL = strings.TrimRight(asString(m["ai_translate_url"]), "/")
 	c.AITranslateKey = asString(m["ai_translate_api_key"])
 	c.AITranslateModel = asString(m["ai_translate_model"])
@@ -261,29 +281,31 @@ func asBool(v any) bool {
 
 func (p *Plugin) cfgToMap(c Config) map[string]any {
 	return map[string]any{
-		"enabled":           c.Enabled,
-		"dir_config":        c.DirConfig,
-		"keyword_pattern":   c.KeywordPattern,
-		"extensions":        c.Extensions,
-		"organize_mode":     c.OrganizeMode,
-		"metatube_url":      c.MetatubeURL,
-		"metatube_token":    c.MetatubeToken,
-		"download_images":   c.DownloadImages,
-		"cover_type":        c.CoverType,
-		"skip_existing":     c.SkipExisting,
-		"skip_repeat_cache": c.SkipRepeatCache,
-		"write_nfo":         c.WriteNFO,
-		"refresh_emby":      c.RefreshEmby,
-		"emby_path_map":     c.EmbyPathMap,
-		"translate_enabled": c.TranslateEnabled,
-		"translate_engine":  c.TranslateEngine,
-		"translate_params":  c.TranslateParams,
-		"ai_translate_enabled": c.AITranslateEnabled,
-		"ai_translate_url":     c.AITranslateURL,
-		"ai_translate_api_key": c.AITranslateKey,
-		"ai_translate_model":   c.AITranslateModel,
-		"ai_translate_prompt":  c.AITranslatePrompt,
-		"ai_translate_params":  c.AITranslateParams,
+		"enabled":                   c.Enabled,
+		"dir_config":                c.DirConfig,
+		"keyword_pattern":           c.KeywordPattern,
+		"extensions":                c.Extensions,
+		"organize_mode":             c.OrganizeMode,
+		"metatube_url":              c.MetatubeURL,
+		"metatube_token":            c.MetatubeToken,
+		"download_images":           c.DownloadImages,
+		"cover_type":                c.CoverType,
+		"skip_existing":             c.SkipExisting,
+		"skip_repeat_cache":         c.SkipRepeatCache,
+		"write_nfo":                 c.WriteNFO,
+		"refresh_emby":              c.RefreshEmby,
+		"emby_path_map":             c.EmbyPathMap,
+		"translate_enabled":         c.TranslateEnabled,
+		"translate_summary_enabled": c.TranslateSummaryEnabled,
+		"translate_engine":          c.TranslateEngine,
+		"translate_params":          c.TranslateParams,
+		"translate_provider":        c.TranslateProvider,
+		"ai_translate_enabled":      c.AITranslateEnabled,
+		"ai_translate_url":          c.AITranslateURL,
+		"ai_translate_api_key":      c.AITranslateKey,
+		"ai_translate_model":        c.AITranslateModel,
+		"ai_translate_prompt":       c.AITranslatePrompt,
+		"ai_translate_params":       c.AITranslateParams,
 	}
 }
 
@@ -299,7 +321,7 @@ func (p *Plugin) cfgToMapPublic(c Config) map[string]any {
 	return m
 }
 
-func (p *Plugin) UISchema(_ context.Context) (*pluginsdk.UISchema, error) {
+func (p *Plugin) UISchema(ctx context.Context) (*pluginsdk.UISchema, error) {
 	cfg := p.currentConfig()
 	mode := cfg.OrganizeMode
 	if mode == "" {
@@ -309,6 +331,24 @@ func (p *Plugin) UISchema(_ context.Context) (*pluginsdk.UISchema, error) {
 	if cover == "" {
 		cover = "primary"
 	}
+	provider := cfg.TranslateProvider
+	if provider == "" {
+		if cfg.AITranslateEnabled {
+			provider = "ai"
+		} else {
+			provider = "metatube"
+		}
+	}
+	aiURL := cfg.AITranslateURL
+	if aiURL == "" {
+		aiURL = "https://api.deepseek.com"
+	}
+	aiModel := cfg.AITranslateModel
+	if aiModel == "" {
+		aiModel = "deepseek-flash"
+	}
+	aiVisible := &pluginsdk.UIVisibleRule{Field: "translate_provider", Equals: "ai"}
+	mtVisible := &pluginsdk.UIVisibleRule{Field: "translate_provider", Equals: "metatube"}
 	return &pluginsdk.UISchema{
 		SchemaVersion: pluginsdk.UISchemaVersion,
 		PluginID:      pluginID,
@@ -326,18 +366,20 @@ func (p *Plugin) UISchema(_ context.Context) (*pluginsdk.UISchema, error) {
 					{
 						ID:           "config",
 						Title:        "番号识别与整理",
-						Description:  "目录映射每行一对 `源目录:目标目录`（插件进程可见的容器内路径）。仅处理命中番号正则且后缀匹配的文件；命中后查 MetaTube 元数据，按番号重命名并执行 移动/复制/软链。",
+						Description:  "目录映射每行一对 `源目录:目标目录`（插件进程可见的容器内路径）。仅处理命中番号正则且后缀匹配的文件；命中后查 MetaTube 元数据，按番号重命名并执行 移动/复制/软链，写入 NFO。",
 						Kind:         pluginsdk.SectionKindForm,
 						SubmitAction: "/config/save",
 						SubmitMethod: "POST",
 						Fields: []pluginsdk.UIFormField{
+							// 两列网格：同类型字段成对（开关↔开关、输入↔输入），textarea / ColSpan:2 占满整行，避免左右错位与单项落空。
 							{Key: "enabled", Label: "启用插件", Type: "boolean", Default: cfg.Enabled},
+							{Key: "write_nfo", Label: "写入 NFO", Type: "boolean", Default: cfg.WriteNFO},
 							{Key: "dir_config", Label: "目录映射（源:目标，每行一对）", Type: "textarea", Required: true, Default: cfg.DirConfig, Placeholder: "/data/dl/strm/115/番号:/data/movies/library/电影", Help: "源目录递归扫描；目标目录必须是 Emby 媒体库内的路径"},
-							{Key: "keyword_pattern", Label: "番号正则", Type: "regex", Required: true, Default: cfg.KeywordPattern, Placeholder: `(?i)^[a-z]{2,6}-?\d{2,5}(-[a-z0-9]+)?$`, Help: "对文件名去掉后缀后的部分做匹配；-C/-UC/-uncensored 后缀会被保留"},
-							{Key: "extensions", Label: "待处理文件后缀", Type: "text", Required: true, Default: cfg.Extensions, Placeholder: ".strm", Help: "逗号分隔，建议仅 .strm 或 .strm, .mp4"},
-							{Key: "organize_mode", Label: "整理方式", Type: "select", Required: true, Default: mode, Options: []pluginsdk.UIOption{{Label: "移动（move）", Value: "move"}, {Label: "复制（copy）", Value: "copy"}, {Label: "软链接（softlink）", Value: "softlink"}}},
-							{Key: "skip_existing", Label: "目标库已有番号时跳过", Type: "boolean", Default: cfg.SkipExisting},
-							{Key: "skip_repeat_cache", Label: "跳过已存在记忆（同文件不重复处理）", Type: "boolean", Default: cfg.SkipRepeatCache, Help: "源文件未变化且上次扫描已跳过（目标库已有番号）的，后续扫描直接跳过、不再查 MetaTube 也不打明细日志；源文件修改或新增会重新处理"},
+							{Key: "keyword_pattern", Label: "番号正则", Type: "regex", Required: true, ColSpan: 2, Default: cfg.KeywordPattern, Placeholder: `(?i)^[a-z]{2,6}-?\d{2,5}(-[a-z0-9]+)?$`, Help: "对文件名去掉后缀后的部分做匹配（会先剥离版本标签/站名前缀再匹配）；保留的后缀标签：-C / -U / -UC / -uncensored / -LTX / _Restored / _restored / -4K"},
+							{Key: "organize_mode", Label: "整理方式", Type: "select", Required: true, Default: mode, Help: "move 搬走源文件 / copy 保留源文件 / softlink 建软链", Options: []pluginsdk.UIOption{{Label: "移动（move）", Value: "move"}, {Label: "复制（copy）", Value: "copy"}, {Label: "软链接（softlink）", Value: "softlink"}}},
+							{Key: "extensions", Label: "待处理文件后缀", Type: "text", Required: true, Default: cfg.Extensions, Placeholder: ".strm", Help: "逗号分隔，建议仅 .strm 或 .strm,.mp4"},
+							{Key: "skip_existing", Label: "目标库已有番号时跳过", Type: "boolean", Default: cfg.SkipExisting, Help: "同番号不同版本（-C / -U / -UC / _restored 等）互不跳过"},
+							{Key: "skip_repeat_cache", Label: "跳过已存在记忆（同文件不重复处理）", Type: "boolean", Default: cfg.SkipRepeatCache, Help: "源文件未变且上次已跳过的不再重复查 MetaTube"},
 						},
 					},
 				},
@@ -349,16 +391,16 @@ func (p *Plugin) UISchema(_ context.Context) (*pluginsdk.UISchema, error) {
 					{
 						ID:           "metatube",
 						Title:        "MetaTube 与媒体库写入",
-						Description:  "MetaTube 服务地址、海报类型、NFO 写入与 Emby 刷新。",
+						Description:  "MetaTube 服务地址、海报下载与 Emby 刷新。",
 						Kind:         pluginsdk.SectionKindForm,
 						SubmitAction: "/config/save",
 						SubmitMethod: "POST",
 						Fields: []pluginsdk.UIFormField{
-							{Key: "metatube_url", Label: "MetaTube 服务地址", Type: "text", Required: true, Default: cfg.MetatubeURL, Placeholder: "http://metatube:8080"},
+							// 与「目录与整理」同规则：同类型成对；textarea / ColSpan:2 通栏。
+							{Key: "metatube_url", Label: "MetaTube 服务地址", Type: "text", Required: true, Default: cfg.MetatubeURL, Placeholder: "http://metatube:8080", Help: "示例 http://metatube:8080"},
 							{Key: "metatube_token", Label: "MetaTube Token（可选）", Type: "password", Default: "", Placeholder: "留空表示保持不变", Help: "已配置时不回显；留空或保持掩码表示不修改"},
-							{Key: "cover_type", Label: "海报类型", Type: "select", Default: cover, Options: []pluginsdk.UIOption{{Label: "主海报 primary", Value: "primary"}, {Label: "缩略图 thumb", Value: "thumb"}}},
+							{Key: "cover_type", Label: "海报类型", Type: "select", ColSpan: 2, Default: cover, Help: "primary → poster.jpg；thumb → 番号-thumb.jpg", Options: []pluginsdk.UIOption{{Label: "主海报 primary", Value: "primary"}, {Label: "缩略图 thumb", Value: "thumb"}}},
 							{Key: "download_images", Label: "下载海报/背景图", Type: "boolean", Default: cfg.DownloadImages},
-							{Key: "write_nfo", Label: "写入 NFO", Type: "boolean", Default: cfg.WriteNFO},
 							{Key: "refresh_emby", Label: "整理后刷新 Emby 路径", Type: "boolean", Default: cfg.RefreshEmby},
 							{Key: "emby_path_map", Label: "Emby 路径映射（插件路径前缀:Emby路径前缀，每行一对）", Type: "textarea", Default: cfg.EmbyPathMap, Placeholder: "/data/movies/library:/data/library", Help: "宿主按 Emby 侧路径校验媒体库根；每行把插件侧路径前缀替换为 Emby 侧路径前缀"},
 						},
@@ -372,20 +414,21 @@ func (p *Plugin) UISchema(_ context.Context) (*pluginsdk.UISchema, error) {
 					{
 						ID:           "translate",
 						Title:        "标题与简介翻译",
-						Description:  "开启后把标题与简介翻译成简体中文；默认走 MetaTube /v1/translate，开启「AI 翻译」后改用自填的 OpenAI 兼容接口。",
+						Description:  "按「翻译方式」选择 MetaTube /v1/translate 或 AI 翻译（OpenAI 兼容接口）；「翻译标题」「翻译简介」两个开关分别控制标题与简介。",
 						Kind:         pluginsdk.SectionKindForm,
 						SubmitAction: "/config/save",
 						SubmitMethod: "POST",
 						Fields: []pluginsdk.UIFormField{
-							{Key: "translate_enabled", Label: "翻译标题与简介", Type: "boolean", Default: cfg.TranslateEnabled},
-							{Key: "translate_engine", Label: "MetaTube 翻译引擎", Type: "text", Default: cfg.TranslateEngine, Placeholder: "GoogleFree"},
-							{Key: "translate_params", Label: "MetaTube 翻译额外参数（a=b,c=d）", Type: "text", Default: cfg.TranslateParams},
-							{Key: "ai_translate_enabled", Label: "使用 AI 翻译（OpenAI 兼容接口）", Type: "boolean", Default: cfg.AITranslateEnabled, Help: "开启后翻译标题与简介改用下方 AI API，不再走 MetaTube /v1/translate"},
-							{Key: "ai_translate_url", Label: "AI API 地址", Type: "text", Default: cfg.AITranslateURL, Placeholder: "https://api.deepseek.com/v1", Help: "OpenAI 兼容接口 base 地址，自动补 /chat/completions；也可直接填完整地址"},
-							{Key: "ai_translate_api_key", Label: "AI API Key", Type: "password", Default: "", Placeholder: "留空表示保持不变", Help: "已配置时不回显；留空或保持掩码表示不修改"},
-							{Key: "ai_translate_model", Label: "模型名", Type: "text", Default: cfg.AITranslateModel, Placeholder: "deepseek-chat"},
-							{Key: "ai_translate_prompt", Label: "系统提示词（可选）", Type: "textarea", Default: cfg.AITranslatePrompt, Placeholder: "留空使用默认提示词（把日文翻译成简体中文、只输出译文）"},
-							{Key: "ai_translate_params", Label: "AI 请求额外参数（JSON 对象，可选）", Type: "textarea", Default: cfg.AITranslateParams, Placeholder: `{"thinking":{"type":"disabled"}}`, Help: "合并进 /chat/completions 请求体，例如关闭思考"},
+							{Key: "translate_enabled", Label: "翻译标题", Type: "boolean", Default: cfg.TranslateEnabled},
+							{Key: "translate_summary_enabled", Label: "翻译简介", Type: "boolean", Default: cfg.TranslateSummaryEnabled},
+							{Key: "translate_provider", Label: "翻译方式", Type: "select", Default: provider, ColSpan: 2, Options: []pluginsdk.UIOption{{Label: "MetaTube 内置翻译（/v1/translate）", Value: "metatube"}, {Label: "AI 翻译（OpenAI 兼容接口）", Value: "ai"}}},
+							{Key: "translate_engine", Label: "MetaTube 翻译引擎", Type: "text", Default: cfg.TranslateEngine, Placeholder: "GoogleFree", VisibleWhen: mtVisible},
+							{Key: "translate_params", Label: "MetaTube 翻译额外参数（a=b,c=d）", Type: "text", Default: cfg.TranslateParams, VisibleWhen: mtVisible},
+							{Key: "ai_translate_url", Label: "AI API 地址", Type: "text", Default: aiURL, Placeholder: "https://api.deepseek.com", Help: "OpenAI 兼容接口 base 地址，自动补 /chat/completions；DeepSeek 直接填 https://api.deepseek.com（无需 /v1）", VisibleWhen: aiVisible},
+							{Key: "ai_translate_api_key", Label: "AI API Key", Type: "password", Default: "", Placeholder: "留空表示保持不变", Help: "已配置时不回显；留空或保持掩码表示不修改", VisibleWhen: aiVisible},
+							{Key: "ai_translate_model", Label: "模型名", Type: "text", Default: aiModel, Placeholder: "deepseek-flash", ColSpan: 2, Help: "DeepSeek 当前模型：deepseek-flash（推荐）/ deepseek-v4-pro", VisibleWhen: aiVisible},
+							{Key: "ai_translate_prompt", Label: "系统提示词（可选）", Type: "textarea", Default: cfg.AITranslatePrompt, Placeholder: "留空使用默认提示词（把日文翻译成简体中文、只输出译文）", ColSpan: 2, VisibleWhen: aiVisible},
+							{Key: "ai_translate_params", Label: "AI 请求额外参数（JSON 对象，可选）", Type: "textarea", Default: cfg.AITranslateParams, Placeholder: `{"thinking":{"type":"disabled"}}`, Help: "合并进 /chat/completions 请求体；DeepSeek 可用 thinking / reasoning_effort，翻译一般关闭思考更省更快", ColSpan: 2, VisibleWhen: aiVisible},
 						},
 					},
 				},
@@ -397,16 +440,48 @@ func (p *Plugin) UISchema(_ context.Context) (*pluginsdk.UISchema, error) {
 					{
 						ID:          "scan",
 						Title:       "手动扫描",
-						Description: "也可等待定时任务（每 5 分钟）自动扫描。",
+						Description: "定时任务每 5 分钟自动扫描；也可立即触发一次。",
 						Kind:        pluginsdk.SectionKindActionBar,
 						Actions: []pluginsdk.UIActionButton{
 							{ID: "run", Label: "立即扫描", Variant: "primary", Action: "/scan/run", Method: "POST", RefreshAfter: true},
 						},
 					},
+					{
+						ID:          "history",
+						Title:       "最近整理记录",
+						Description: "来自 history.json 的最近 20 条记录（打开/刷新本页时读取）",
+						Kind:        pluginsdk.SectionKindDataTable,
+						Columns: []pluginsdk.UITableColumn{
+							{Key: "time", Label: "时间", Width: "150px", Mono: true},
+							{Key: "file", Label: "文件"},
+							{Key: "result", Label: "结果", Type: "badge", Width: "80px"},
+							{Key: "title", Label: "标题"},
+						},
+						Rows:      p.historyRows(ctx, historyTableRows),
+						EmptyText: "暂无整理记录",
+					},
 				},
 			},
 		},
 	}, nil
+}
+
+// historyRows 取最近 limit 条整理历史，最新在上（供「扫描与历史」Tab 的表格展示）。
+func (p *Plugin) historyRows(ctx context.Context, limit int) []map[string]any {
+	hist := p.loadHistory(ctx)
+	if limit > 0 && len(hist) > limit {
+		hist = hist[len(hist)-limit:]
+	}
+	rows := make([]map[string]any, 0, len(hist))
+	for i := len(hist) - 1; i >= 0; i-- {
+		e := hist[i]
+		result := "失败"
+		if e.Success {
+			result = "成功"
+		}
+		rows = append(rows, map[string]any{"time": e.Time, "file": e.File, "result": result, "title": e.Title})
+	}
+	return rows
 }
 
 func (p *Plugin) RuntimeStatus(_ context.Context) (bool, []pluginsdk.SidebarNavItem, []pluginsdk.CronJobSpec) {
@@ -508,6 +583,9 @@ func (p *Plugin) handleConfigSave(ctx context.Context, req *pluginsdk.ActionRequ
 		}
 		if next.OrganizeMode != "move" && next.OrganizeMode != "copy" && next.OrganizeMode != "softlink" {
 			return pluginsdk.Fail("整理方式必须为 move/copy/softlink")
+		}
+		if next.TranslateProvider != "metatube" && next.TranslateProvider != "ai" {
+			return pluginsdk.Fail("翻译方式必须为 metatube 或 ai")
 		}
 		if next.AITranslateEnabled {
 			if next.AITranslateURL == "" || next.AITranslateModel == "" {
@@ -614,7 +692,9 @@ func (p *Plugin) scan(ctx context.Context, manual bool) (scanSummary, error) {
 				return nil
 			}
 			stem := strings.TrimSuffix(filepath.Base(fp), filepath.Ext(fp))
-			if !rx.MatchString(stem) {
+			matchCore, _ := splitStemTag(stem)
+			matchCore = stripSitePrefix(matchCore)
+			if !rx.MatchString(stem) && !rx.MatchString(matchCore) {
 				return nil
 			}
 			sum.Matched++
@@ -670,17 +750,17 @@ func buildScanSummary(sum scanSummary, manual bool, tr *scanTrace) string {
 	if manual {
 		trigger = "手动"
 	}
-	msg := fmt.Sprintf("[MetaScraper]%s扫描完成：扫描 %d 个文件，命中番号 %d，整理 %d，跳过 %d（缓存命中 %d），失败 %d（耗时 %.1fs）",
+	msg := fmt.Sprintf("[MetaScraper]%s扫描完成：扫描 %d 个文件，命中番号 %d部，整理 %d部，跳过 %d部（缓存命中 %d），失败 %d（耗时 %.1fs）",
 		trigger, sum.Scanned, sum.Matched, sum.Organized, sum.Skipped, sum.SkippedCached, sum.Failed, float64(sum.ElapsedMs)/1000)
 	if tr != nil {
-		if len(tr.skipSamples) > 0 {
-			msg += "；跳过样本：" + strings.Join(tr.skipSamples, "、")
-		}
 		if len(tr.organizedSample) > 0 {
 			msg += "；整理：" + strings.Join(tr.organizedSample, "、")
 			if tr.refreshed > 0 {
 				msg += fmt.Sprintf("（刷新 Emby %d 次）", tr.refreshed)
 			}
+		}
+		if len(tr.skipSamples) > 0 {
+			msg += "；跳过样本：" + strings.Join(tr.skipSamples, "、")
 		}
 	}
 	return msg
@@ -744,17 +824,65 @@ const (
 	resultOrganized
 )
 
-func stripNumberTag(stem string) string {
-	lower := strings.ToLower(stem)
-	switch {
-	case strings.HasSuffix(lower, "-uncensored"):
-		return stem[:len(stem)-len("-uncensored")]
-	case strings.HasSuffix(lower, "-uc"):
-		return stem[:len(stem)-len("-uc")]
-	case strings.HasSuffix(lower, "-c"):
-		return stem[:len(stem)-len("-c")]
+// variantTagCanon 版本标签词 → 规范写法（大小写统一，文件名/判重用）。
+var variantTagCanon = map[string]string{
+	"c": "C", "u": "U", "uc": "UC", "uncensored": "UNCENSORED",
+	"restored": "RESTORED", "ltx": "LTX", "4k": "4K",
+}
+
+// stripSitePrefix 剥离名称开头的站名/来源前缀（如 "avfan06.com@"），返回番号本体。
+func stripSitePrefix(s string) string {
+	if i := strings.LastIndex(s, "@"); i >= 0 && i+1 < len(s) {
+		return s[i+1:]
 	}
-	return stem
+	return s
+}
+
+// splitStemTag 从文件名 stem 尾部拆出版本标签（-C / -U / -UC / -uncensored / _Restored / -LTX / -4K 等，可叠加）。
+// 返回番号核心 core 与规范化标签 tag（如 "-C"、"-U-LTX-4K"；无标签为 ""）。
+func splitStemTag(stem string) (core, tag string) {
+	core = stem
+	var tags []string
+	for {
+		low := strings.ToLower(core)
+		matched := false
+		for _, sep := range []string{"-", "_", ".", " "} {
+			for tok, canon := range variantTagCanon {
+				if len(core) > len(sep)+len(tok) && strings.HasSuffix(low, sep+tok) {
+					core = core[:len(core)-len(sep)-len(tok)]
+					tags = append([]string{canon}, tags...)
+					matched = true
+					break
+				}
+			}
+			if matched {
+				break
+			}
+		}
+		if !matched {
+			break
+		}
+	}
+	if len(tags) > 0 {
+		tag = "-" + strings.Join(tags, "-")
+	}
+	return core, tag
+}
+
+// mediaExts 目标库里可能出现的常见文件扩展名（用于从条目名还原核心+标签时剥离）。
+var mediaExts = map[string]bool{
+	".mp4": true, ".mkv": true, ".avi": true, ".wmv": true, ".mov": true, ".flv": true, ".ts": true, ".m2ts": true,
+	".strm": true, ".nfo": true, ".jpg": true, ".jpeg": true, ".png": true, ".webp": true, ".srt": true, ".ass": true,
+}
+
+// nameVariantKey 把目标库条目（文件/目录）名解析为「番号核心 + 版本标签」。
+func nameVariantKey(name string) (core, tag string) {
+	base := name
+	if e := filepath.Ext(base); e != "" && mediaExts[strings.ToLower(e)] {
+		base = strings.TrimSuffix(base, e)
+	}
+	core, tag = splitStemTag(base)
+	return stripSitePrefix(core), tag
 }
 
 func normalizeNumber(s string) string {
@@ -770,7 +898,8 @@ func (p *Plugin) processFile(ctx context.Context, cfg Config, pair DirPair, srcP
 		tr.lastOrganized = ""
 	}
 	baseName := filepath.Base(srcPath)
-	coreNumber := stripNumberTag(stem)
+	coreNumber, suffixTag := splitStemTag(stem)
+	coreNumber = stripSitePrefix(coreNumber)
 	results, err := p.metatubeSearch(ctx, cfg, coreNumber)
 	if err != nil {
 		p.logWarn("MetaTube 查询失败", map[string]any{"file": baseName, "error": err.Error()})
@@ -836,7 +965,7 @@ func (p *Plugin) processFile(ctx context.Context, cfg Config, pair DirPair, srcP
 			title = tr
 		}
 	}
-	if cfg.TranslateEnabled && movie.Summary != "" {
+	if cfg.TranslateSummaryEnabled && movie.Summary != "" {
 		ts, err := p.translateLong(ctx, cfg, movie.Summary)
 		switch {
 		case err != nil:
@@ -852,16 +981,6 @@ func (p *Plugin) processFile(ctx context.Context, cfg Config, pair DirPair, srcP
 		number = stem
 	}
 	numClean := reCleanNumber.ReplaceAllString(number, "_")
-	suffixTag := ""
-	lowerStem := strings.ToLower(stem)
-	switch {
-	case strings.HasSuffix(lowerStem, "-uncensored"):
-		suffixTag = "-uncensored"
-	case strings.HasSuffix(lowerStem, "-uc"):
-		suffixTag = "-UC"
-	case strings.HasSuffix(lowerStem, "-c"):
-		suffixTag = "-C"
-	}
 	displayTitle := numClean
 	if title != "" && title != numClean {
 		displayTitle = numClean + " " + title
@@ -869,12 +988,12 @@ func (p *Plugin) processFile(ctx context.Context, cfg Config, pair DirPair, srcP
 	movie.Title = displayTitle
 	taggedNumber := numClean + suffixTag
 
-	if cfg.SkipExisting && existingContains(pair.Dst, numClean) {
+	if cfg.SkipExisting && existingVariantExists(pair.Dst, numClean, suffixTag) {
 		if tr != nil {
-			tr.lastSkipNum = numClean
-			tr.addSample(&tr.skipSamples, numClean)
+			tr.lastSkipNum = taggedNumber
+			tr.addSample(&tr.skipSamples, taggedNumber)
 		} else {
-			p.logInfo(fmt.Sprintf("跳过已存在: %s (番号 %s 已在目标库)", baseName, numClean), nil)
+			p.logInfo(fmt.Sprintf("跳过已存在: %s (番号+版本 %s 已在目标库)", baseName, taggedNumber), nil)
 		}
 		return resultSkipped
 	}
@@ -966,11 +1085,11 @@ func translateEmbyPath(rawMap, p string) string {
 	return bestDst + strings.TrimPrefix(p, bestSrc)
 }
 
-func existingContains(root, number string) bool {
-	if number == "" {
-		return false
-	}
-	lowerNum := strings.ToLower(number)
+// existingVariantExists 目标库中是否已存在「同番号 + 同版本标签」的条目（按文件名/目录名判重）。
+// 同番号不同版本（如 OHO-071 与 OHO-071-C / OHO-071-U / OHO-071-RESTORED）互不影响，均可保留。
+func existingVariantExists(root, number, suffixTag string) bool {
+	wantCore := normalizeNumber(number)
+	wantTag := strings.ToUpper(suffixTag)
 	found := false
 	_ = filepath.WalkDir(root, func(fp string, d os.DirEntry, err error) error {
 		if err != nil || found {
@@ -982,7 +1101,8 @@ func existingContains(root, number string) bool {
 		if fp == root {
 			return nil
 		}
-		if strings.Contains(strings.ToLower(d.Name()), lowerNum) {
+		core, tag := nameVariantKey(d.Name())
+		if normalizeNumber(core) == wantCore && strings.ToUpper(tag) == wantTag {
 			found = true
 			return filepath.SkipAll
 		}
@@ -1101,9 +1221,17 @@ func (p *Plugin) metatubeTranslate(ctx context.Context, cfg Config, text string)
 const translateChunkRunes = 800
 
 // metatubeTranslateLong 分段翻译长文本（简介），避免单次请求超长失败；按句界切分，整段失败即整体回退。
-// translateText 按配置选择翻译后端：ai_translate_enabled 时走 AI（OpenAI 兼容），否则走 MetaTube /v1/translate。
+// aiTranslationEnabled 以 translate_provider 为准；旧配置只有 ai_translate_enabled 布尔值时按它回退。
+func aiTranslationEnabled(cfg Config) bool {
+	if cfg.TranslateProvider != "" {
+		return strings.EqualFold(cfg.TranslateProvider, "ai")
+	}
+	return cfg.AITranslateEnabled
+}
+
+// translateText 按配置选择翻译后端：translate_provider=ai 时走 AI（OpenAI 兼容），否则走 MetaTube /v1/translate。
 func (p *Plugin) translateText(ctx context.Context, cfg Config, text string) (string, error) {
-	if cfg.AITranslateEnabled {
+	if aiTranslationEnabled(cfg) {
 		return p.aiTranslate(ctx, cfg, text)
 	}
 	return p.metatubeTranslate(ctx, cfg, text)
@@ -1111,7 +1239,7 @@ func (p *Plugin) translateText(ctx context.Context, cfg Config, text string) (st
 
 // translateLong 简介等长文本翻译：AI 后端整段送；MetaTube 后端按 800 字符分段。
 func (p *Plugin) translateLong(ctx context.Context, cfg Config, text string) (string, error) {
-	if cfg.AITranslateEnabled {
+	if aiTranslationEnabled(cfg) {
 		return p.aiTranslate(ctx, cfg, text)
 	}
 	chunks := splitTranslateChunks(text, translateChunkRunes)

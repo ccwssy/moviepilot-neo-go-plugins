@@ -1,0 +1,73 @@
+name: Release Plugin
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (例如 v1.0.4)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-plugin
+  cancel-in-progress: false
+
+jobs:
+  pack:
+    name: Validate & Pack (Plugin API v1)
+    uses: 4Nest/moviepilot-neo-go/.github/workflows/plugin-pack.yml@main
+    with:
+      plugin_dir: '.'
+      output_dir: 'dist/plugins'
+      targets: 'linux/amd64,linux/arm64,linux/arm/v7,darwin/arm64'
+      base_url: https://github.com/${{ github.repository }}/releases/download/${{ github.ref_type == 'tag' && github.ref_name || inputs.tag }}
+      registry_path: 'dist/plugins/registry.json'
+      publisher: 'ccwssy'
+
+  publish:
+    name: Publish Release
+    needs: pack
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Download packed artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: plugin-pack-artifacts
+          path: dist
+
+      - name: Create or update release and upload assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag }}
+        run: |
+          set -euo pipefail
+          mapfile -t ASSETS < <(find dist -type f \( -name '*.tar.gz' -o -name 'registry.json' \) | sort)
+          printf 'assets: %s\n' "${ASSETS[@]}"
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "$TAG" --generate-notes
+          for f in "${ASSETS[@]}"; do gh release upload "$TAG" "$f" --clobber; done
+
+      - name: Refresh registry.json on main
+        env:
+          TAG: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag }}
+        run: |
+          set -euo pipefail
+          REG="$(find dist -type f -name 'registry.json' | head -n 1)"
+          [ -n "$REG" ] || { echo 'registry.json not found'; exit 1; }
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          cp "$REG" registry.json
+          if git diff --quiet -- registry.json; then echo 'registry.json unchanged'; exit 0; fi
+          git add registry.json
+          git commit -m "chore: update registry.json for ${TAG}"
+          git push origin HEAD:main

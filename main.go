@@ -1,0 +1,1007 @@
+// neogo-metascraper: MoviePilot-Neo-Go 插件（Plugin API v1，binary + UDS）。
+// 功能：扫描源目录中命中「番号」正则的 .strm 文件 → MetaTube 查询/刮削 →
+// 移动/复制/软链到指定 Emby 媒体库目录 → 重命名为番号 → 写 NFO/海报 →
+// 调用宿主刷新 Emby 指定路径。
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"encoding/xml"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/4Nest/moviepilot-neo-go/pkg/pluginsdk"
+)
+
+const (
+	pluginID        = "MetaScraper"
+	kvKeyHistory    = "history"
+	historyMaxItems = 200
+)
+
+var (
+	_ pluginsdk.Plugin          = (*Plugin)(nil)
+	_ pluginsdk.UISchemaPlugin  = (*Plugin)(nil)
+	_ pluginsdk.CronPlugin      = (*Plugin)(nil)
+	_ pluginsdk.RuntimeStatusPlugin = (*Plugin)(nil)
+
+	// 旧 MetaTubeScraper 插件同款番号正则（可配置覆盖）。
+	reCleanNumber = regexp.MustCompile(`[\\/:*?"<>|]`)
+)
+
+// Config 全部运行参数来自宿主 PluginConfig:<ns>（不内联配置值）。
+type Config struct {
+	Enabled          bool   `json:"enabled"`
+	DirConfig        string `json:"dir_config"`
+	KeywordPattern   string `json:"keyword_pattern"`
+	Extensions       string `json:"extensions"`
+	OrganizeMode     string `json:"organize_mode"`
+	MetatubeURL      string `json:"metatube_url"`
+	MetatubeToken    string `json:"metatube_token"`
+	DownloadImages   bool   `json:"download_images"`
+	CoverType        string `json:"cover_type"`
+	SkipExisting     bool   `json:"skip_existing"`
+	WriteNFO         bool   `json:"write_nfo"`
+	RefreshEmby      bool   `json:"refresh_emby"`
+	EmbyPathMap      string `json:"emby_path_map"`
+	TranslateEnabled bool   `json:"translate_enabled"`
+	TranslateEngine  string `json:"translate_engine"`
+	TranslateParams  string `json:"translate_params"`
+}
+
+type DirPair struct {
+	Src string
+	Dst string
+}
+
+type HistoryEntry struct {
+	File    string `json:"file"`
+	Title   string `json:"title"`
+	Success bool   `json:"success"`
+	Time    string `json:"time"`
+}
+
+type MetaMovie struct {
+	ID          string   `json:"id"`
+	Number      string   `json:"number"`
+	Title       string   `json:"title"`
+	Provider    string   `json:"provider"`
+	Summary     string   `json:"summary"`
+	Director    string   `json:"director"`
+	Maker       string   `json:"maker"`
+	Label       string   `json:"label"`
+	Series      string   `json:"series"`
+	Score       float64  `json:"score"`
+	Runtime     int      `json:"runtime"`
+	ReleaseDate string   `json:"release_date"`
+	Homepage    string   `json:"homepage"`
+	CoverURL    string   `json:"cover_url"`
+	Genres      []string `json:"genres"`
+	Actors      []string `json:"actors"`
+}
+
+type scanSummary struct {
+	Scanned   int `json:"scanned"`
+	Matched   int `json:"matched"`
+	Organized int `json:"organized"`
+	Skipped   int `json:"skipped"`
+	Failed    int `json:"failed"`
+}
+
+type Plugin struct {
+	mu      sync.RWMutex
+	host    *pluginsdk.HostClient
+	cfg     Config
+	dataDir string
+}
+
+func (p *Plugin) Manifest() pluginsdk.Manifest {
+	if dir := strings.TrimSpace(os.Getenv(pluginsdk.EnvPluginDir)); dir != "" {
+		if m, err := pluginsdk.LoadManifestFile(filepath.Join(dir, "manifest.yaml")); err == nil && m != nil {
+			return *m
+		}
+	}
+	if m, err := pluginsdk.LoadManifestFile("manifest.yaml"); err == nil && m != nil {
+		return *m
+	}
+	return pluginsdk.Manifest{
+		APIVersion:       pluginsdk.CurrentAPIVersion,
+		ID:               pluginID,
+		Name:             "番号刮削整理",
+		Version:          "1.0.0",
+		Runtime:          pluginsdk.RuntimeBinary,
+		Binary:           "./metascraper",
+		StorageNamespace: pluginID,
+	}
+}
+
+func (p *Plugin) Init(ctx context.Context, host *pluginsdk.HostClient, req pluginsdk.InitRequest) (*pluginsdk.InitResponse, error) {
+	p.host = host
+	p.dataDir = strings.TrimSpace(req.DataDir)
+	if p.dataDir == "" {
+		p.dataDir = strings.TrimSpace(os.Getenv("MP_PLUGIN_DATA_DIR"))
+	}
+	// 配置以插件自身数据目录 config.json 为真源（无需宿主授权即可运行）。
+	p.applyConfigMap(p.loadLocalConfig())
+	m := p.Manifest()
+	return &pluginsdk.InitResponse{OK: true, Enabled: p.currentConfig().Enabled, Message: "番号刮削整理插件已就绪", SidebarNav: m.SidebarNav, CronJobs: m.CronJobs}, nil
+}
+
+func (p *Plugin) Stop(_ context.Context) error { return nil }
+
+func (p *Plugin) currentConfig() Config {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.cfg
+}
+
+func (p *Plugin) applyConfigMap(m map[string]any) {
+	c := Config{}
+	if m == nil {
+		p.mu.Lock()
+		p.cfg = c
+		p.mu.Unlock()
+		return
+	}
+	c.Enabled = asBool(m["enabled"])
+	c.DirConfig = asString(m["dir_config"])
+	c.KeywordPattern = asString(m["keyword_pattern"])
+	c.Extensions = asString(m["extensions"])
+	c.OrganizeMode = asString(m["organize_mode"])
+	c.MetatubeURL = strings.TrimRight(asString(m["metatube_url"]), "/")
+	c.MetatubeToken = asString(m["metatube_token"])
+	c.DownloadImages = asBool(m["download_images"])
+	c.CoverType = asString(m["cover_type"])
+	c.SkipExisting = asBool(m["skip_existing"])
+	c.WriteNFO = asBool(m["write_nfo"])
+	c.RefreshEmby = asBool(m["refresh_emby"])
+	c.EmbyPathMap = asString(m["emby_path_map"])
+	c.TranslateEnabled = asBool(m["translate_enabled"])
+	c.TranslateEngine = asString(m["translate_engine"])
+	c.TranslateParams = asString(m["translate_params"])
+	p.mu.Lock()
+	p.cfg = c
+	p.mu.Unlock()
+}
+
+func asString(v any) string {
+	if v == nil {
+		return ""
+	}
+	if s, ok := v.(string); ok {
+		return strings.TrimSpace(s)
+	}
+	return strings.TrimSpace(fmt.Sprint(v))
+}
+
+func asBool(v any) bool {
+	switch t := v.(type) {
+	case bool:
+		return t
+	case string:
+		return strings.EqualFold(strings.TrimSpace(t), "true")
+	case float64:
+		return t != 0
+	}
+	return false
+}
+
+func (p *Plugin) cfgToMap(c Config) map[string]any {
+	return map[string]any{
+		"enabled":           c.Enabled,
+		"dir_config":        c.DirConfig,
+		"keyword_pattern":   c.KeywordPattern,
+		"extensions":        c.Extensions,
+		"organize_mode":     c.OrganizeMode,
+		"metatube_url":      c.MetatubeURL,
+		"metatube_token":    c.MetatubeToken,
+		"download_images":   c.DownloadImages,
+		"cover_type":        c.CoverType,
+		"skip_existing":     c.SkipExisting,
+		"write_nfo":         c.WriteNFO,
+		"refresh_emby":      c.RefreshEmby,
+		"emby_path_map":     c.EmbyPathMap,
+		"translate_enabled": c.TranslateEnabled,
+		"translate_engine":  c.TranslateEngine,
+		"translate_params":  c.TranslateParams,
+	}
+}
+
+func (p *Plugin) UISchema(_ context.Context) (*pluginsdk.UISchema, error) {
+	cfg := p.currentConfig()
+	mode := cfg.OrganizeMode
+	if mode == "" {
+		mode = "move"
+	}
+	cover := cfg.CoverType
+	if cover == "" {
+		cover = "primary"
+	}
+	return &pluginsdk.UISchema{
+		SchemaVersion: pluginsdk.UISchemaVersion,
+		PluginID:      pluginID,
+		Title:         "番号刮削整理",
+		Subtitle:      "识别番号 STRM → MetaTube 刮削 → 重命名并移动到 Emby 媒体库 → 写 NFO/海报 → 刷新 Emby",
+		RenderMode:    "json_schema",
+		HeaderActions: []pluginsdk.UIActionButton{
+			{ID: "scan", Label: "立即扫描", Variant: "primary", Action: "/scan/run", Method: "POST", RefreshAfter: true},
+		},
+		Tabs: []pluginsdk.UITab{
+			{
+				ID:    "settings",
+				Label: "配置",
+				Sections: []pluginsdk.UISection{
+					{
+						ID:           "config",
+						Title:        "番号识别与刮削配置",
+						Description:  "目录映射每行一对 `源目录:目标目录`（容器内路径；宿主 /mnt/data/media→/clouddata，/mnt/moviedata/media→/media）。仅处理命中番号正则且后缀匹配的文件；命中后查 MetaTube 元数据，按番号重命名并执行 移动/复制/软链，写 NFO 与海报。",
+						Kind:         pluginsdk.SectionKindForm,
+						SubmitAction: "/config/save",
+						SubmitMethod: "POST",
+						Fields: []pluginsdk.UIFormField{
+							{Key: "enabled", Label: "启用插件", Type: "boolean", Default: cfg.Enabled},
+							{Key: "dir_config", Label: "目录映射（源:目标，每行一对）", Type: "textarea", Required: true, Default: cfg.DirConfig, Placeholder: "/clouddata/dl/strm/115/番号:/clouddata/movies/纯云盘/P18/电影/日韩电影", Help: "源目录递归扫描；目标目录必须是 Emby 媒体库内的路径"},
+							{Key: "keyword_pattern", Label: "番号正则", Type: "regex", Required: true, Default: cfg.KeywordPattern, Placeholder: `(?i)^[a-z]{2,6}-?\d{2,5}(-[a-z0-9]+)?$`, Help: "对文件名去掉后缀后的部分做匹配；-C/-UC/-uncensored 后缀会被保留"},
+							{Key: "extensions", Label: "待处理文件后缀", Type: "text", Required: true, Default: cfg.Extensions, Placeholder: ".strm", Help: "逗号分隔，建议仅 .strm 或 .strm, .mp4"},
+							{Key: "organize_mode", Label: "整理方式", Type: "select", Required: true, Default: mode, Options: []pluginsdk.UIOption{{Label: "移动（move）", Value: "move"}, {Label: "复制（copy）", Value: "copy"}, {Label: "软链接（softlink）", Value: "softlink"}}},
+							{Key: "metatube_url", Label: "MetaTube 服务地址", Type: "text", Required: true, Default: cfg.MetatubeURL, Placeholder: "http://192.168.2.4:8897"},
+							{Key: "metatube_token", Label: "MetaTube Token（可选）", Type: "password", Default: cfg.MetatubeToken},
+							{Key: "cover_type", Label: "海报类型", Type: "select", Default: cover, Options: []pluginsdk.UIOption{{Label: "主海报 primary", Value: "primary"}, {Label: "缩略图 thumb", Value: "thumb"}}},
+							{Key: "download_images", Label: "下载海报/背景图", Type: "boolean", Default: cfg.DownloadImages},
+							{Key: "write_nfo", Label: "写入 NFO", Type: "boolean", Default: cfg.WriteNFO},
+							{Key: "skip_existing", Label: "目标库已有番号时跳过", Type: "boolean", Default: cfg.SkipExisting},
+							{Key: "refresh_emby", Label: "整理后刷新 Emby 路径", Type: "boolean", Default: cfg.RefreshEmby},
+							{Key: "emby_path_map", Label: "Emby 路径映射（插件路径前缀:Emby路径前缀，每行一对）", Type: "textarea", Default: cfg.EmbyPathMap, Placeholder: "/clouddata/movies/纯云盘:/clouddata/纯云盘", Help: "宿主按 Emby 侧路径校验媒体库根；neogo 挂载 /clouddata＝宿主 media，Emby 挂载 /clouddata＝宿主 media/movies，故需去掉 movies 段"},
+							{Key: "translate_enabled", Label: "翻译标题（MetaTube /v1/translate）", Type: "boolean", Default: cfg.TranslateEnabled},
+							{Key: "translate_engine", Label: "翻译引擎", Type: "text", Default: cfg.TranslateEngine, Placeholder: "GoogleFree"},
+							{Key: "translate_params", Label: "翻译额外参数（a=b,c=d）", Type: "text", Default: cfg.TranslateParams},
+						},
+					},
+					{
+						ID:          "scan",
+						Title:       "手动扫描",
+						Description: "也可等待定时任务（每 5 分钟）自动扫描。",
+						Kind:        pluginsdk.SectionKindActionBar,
+						Actions: []pluginsdk.UIActionButton{
+							{ID: "run", Label: "立即扫描", Variant: "primary", Action: "/scan/run", Method: "POST", RefreshAfter: true},
+						},
+					},
+				},
+			},
+		},
+	}, nil
+}
+
+func (p *Plugin) RuntimeStatus(_ context.Context) (bool, []pluginsdk.SidebarNavItem, []pluginsdk.CronJobSpec) {
+	m := p.Manifest()
+	return p.currentConfig().Enabled, m.SidebarNav, m.CronJobs
+}
+
+func (p *Plugin) OnCron(ctx context.Context, jobID string) error {
+	if jobID != "scan" {
+		return nil
+	}
+	_, err := p.scan(ctx, false)
+	return err
+}
+
+func (p *Plugin) HandleAction(ctx context.Context, req *pluginsdk.ActionRequest) *pluginsdk.ActionResponse {
+	switch req.Action {
+	case "/config/save":
+		return p.handleConfigSave(ctx, req)
+	case "/config/get":
+		return pluginsdk.OK(p.cfgToMap(p.currentConfig()), "ok")
+	case "/scan/run":
+		sum, err := p.scan(ctx, true)
+		if err != nil {
+			return pluginsdk.Fail(err.Error())
+		}
+		return pluginsdk.OK(sum, fmt.Sprintf("扫描完成：命中 %d，整理 %d，跳过 %d，失败 %d", sum.Matched, sum.Organized, sum.Skipped, sum.Failed))
+	case "/history/list", "/mcp/history":
+		return p.handleMCPHistory(ctx, req)
+	case "/mcp/scan":
+		sum, err := p.scan(ctx, false)
+		if err != nil {
+			return pluginsdk.Fail(err.Error())
+		}
+		return pluginsdk.OK(sum, fmt.Sprintf("扫描完成：命中 %d，整理 %d，跳过 %d，失败 %d", sum.Matched, sum.Organized, sum.Skipped, sum.Failed))
+	case "/mcp/status":
+		return p.handleMCPStatus(ctx)
+	default:
+		return pluginsdk.JSON(http.StatusNotFound, pluginsdk.APIResponse{Success: false, Message: "未知插件动作: " + req.Action})
+	}
+}
+
+func (p *Plugin) handleMCPHistory(_ context.Context, req *pluginsdk.ActionRequest) *pluginsdk.ActionResponse {
+	hist := p.loadHistory(context.Background())
+	limit := 0
+	var payload struct {
+		Limit int `json:"limit"`
+	}
+	if err := req.DecodeJSON(&payload); err == nil {
+		limit = payload.Limit
+	}
+	if limit > 0 && limit < len(hist) {
+		hist = hist[len(hist)-limit:]
+	}
+	return pluginsdk.OK(map[string]any{"count": len(hist), "items": hist}, "ok")
+}
+
+func (p *Plugin) handleMCPStatus(ctx context.Context) *pluginsdk.ActionResponse {
+	cfg := p.currentConfig()
+	hist := p.loadHistory(ctx)
+	var last any
+	if len(hist) > 0 {
+		last = hist[len(hist)-1]
+	}
+	sanitized := p.cfgToMap(cfg)
+	delete(sanitized, "metatube_token")
+	return pluginsdk.OK(map[string]any{
+		"enabled":     cfg.Enabled,
+		"config":      sanitized,
+		"history_n":   len(hist),
+		"last_record": last,
+	}, "ok")
+}
+
+func (p *Plugin) handleConfigSave(ctx context.Context, req *pluginsdk.ActionRequest) *pluginsdk.ActionResponse {
+	var payload map[string]any
+	if err := req.DecodeJSON(&payload); err != nil {
+		return pluginsdk.Fail("配置解析失败: " + err.Error())
+	}
+	merged := p.cfgToMap(p.currentConfig())
+	for k, v := range payload {
+		merged[k] = v
+	}
+	// 校验必填项（启用时才强制）。
+	probe := Config{}
+	p.applyConfigMap(merged)
+	probe = p.currentConfig()
+	if probe.Enabled {
+		if probe.DirConfig == "" || probe.KeywordPattern == "" || probe.Extensions == "" || probe.MetatubeURL == "" || probe.OrganizeMode == "" {
+			return pluginsdk.Fail("启用状态下必填：目录映射、番号正则、文件后缀、MetaTube 地址、整理方式")
+		}
+		if _, err := regexp.Compile(probe.KeywordPattern); err != nil {
+			return pluginsdk.Fail("番号正则无效: " + err.Error())
+		}
+		if probe.OrganizeMode != "move" && probe.OrganizeMode != "copy" && probe.OrganizeMode != "softlink" {
+			return pluginsdk.Fail("整理方式必须为 move/copy/softlink")
+		}
+	}
+	if err := p.saveLocalConfig(merged); err != nil {
+		return pluginsdk.Fail("保存配置失败: " + err.Error())
+	}
+	p.applyConfigMap(merged)
+	return pluginsdk.OK(p.cfgToMap(p.currentConfig()), "配置已保存")
+}
+
+func parseDirPairs(raw string) []DirPair {
+	var pairs []DirPair
+	for _, line := range strings.Split(raw, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || !strings.Contains(line, ":") {
+			continue
+		}
+		parts := strings.SplitN(line, ":", 2)
+		src := strings.TrimSpace(parts[0])
+		dst := strings.TrimSpace(parts[1])
+		if src == "" || dst == "" {
+			continue
+		}
+		pairs = append(pairs, DirPair{Src: filepath.Clean(src), Dst: filepath.Clean(dst)})
+	}
+	return pairs
+}
+
+func parseExts(raw string) map[string]bool {
+	m := map[string]bool{}
+	for _, e := range strings.Split(raw, ",") {
+		e = strings.ToLower(strings.TrimSpace(e))
+		if e == "" {
+			continue
+		}
+		if !strings.HasPrefix(e, ".") {
+			e = "." + e
+		}
+		m[e] = true
+	}
+	return m
+}
+
+func (p *Plugin) logInfo(msg string, fields map[string]any) { pluginsdk.LogInfo(msg, fields) }
+func (p *Plugin) logWarn(msg string, fields map[string]any) { pluginsdk.LogWarn(msg, fields) }
+
+func (p *Plugin) scan(ctx context.Context, manual bool) (scanSummary, error) {
+	cfg := p.currentConfig()
+	var sum scanSummary
+	if !cfg.Enabled && !manual {
+		return sum, nil
+	}
+	if cfg.DirConfig == "" || cfg.KeywordPattern == "" || cfg.Extensions == "" || cfg.MetatubeURL == "" {
+		return sum, errors.New("插件配置不完整：请先填写并保存目录映射、番号正则、文件后缀与 MetaTube 地址")
+	}
+	rx, err := regexp.Compile(cfg.KeywordPattern)
+	if err != nil {
+		return sum, fmt.Errorf("番号正则无效: %w", err)
+	}
+	pairs := parseDirPairs(cfg.DirConfig)
+	if len(pairs) == 0 {
+		return sum, errors.New("目录映射为空或格式错误（每行应为 源目录:目标目录）")
+	}
+	exts := parseExts(cfg.Extensions)
+	history := p.loadHistory(ctx)
+	changed := false
+	for _, pair := range pairs {
+		if _, err := os.Stat(pair.Src); err != nil {
+			p.logWarn("源目录不可访问", map[string]any{"src": pair.Src, "error": err.Error()})
+			continue
+		}
+		_ = filepath.WalkDir(pair.Src, func(fp string, d os.DirEntry, werr error) error {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if werr != nil {
+				sum.Failed++
+				return nil
+			}
+			if d.IsDir() {
+				return nil
+			}
+			sum.Scanned++
+			ext := strings.ToLower(filepath.Ext(fp))
+			if !exts[ext] {
+				return nil
+			}
+			stem := strings.TrimSuffix(filepath.Base(fp), filepath.Ext(fp))
+			if !rx.MatchString(stem) {
+				return nil
+			}
+			sum.Matched++
+			res := p.processFile(ctx, cfg, pair, fp, stem, ext, &history)
+			switch res {
+			case resultOrganized:
+				sum.Organized++
+				changed = true
+			case resultSkipped:
+				sum.Skipped++
+			default:
+				sum.Failed++
+			}
+			return nil
+		})
+	}
+	if sum.Matched > 0 {
+		p.saveHistory(ctx, history)
+	}
+	_ = changed
+	p.logInfo(fmt.Sprintf("扫描结束: scanned=%d matched=%d organized=%d skipped=%d failed=%d manual=%v", sum.Scanned, sum.Matched, sum.Organized, sum.Skipped, sum.Failed, manual), nil)
+	return sum, nil
+}
+
+type processResult int
+
+const (
+	resultFailed processResult = iota
+	resultSkipped
+	resultOrganized
+)
+
+func stripNumberTag(stem string) string {
+	lower := strings.ToLower(stem)
+	switch {
+	case strings.HasSuffix(lower, "-uncensored"):
+		return stem[:len(stem)-len("-uncensored")]
+	case strings.HasSuffix(lower, "-uc"):
+		return stem[:len(stem)-len("-uc")]
+	case strings.HasSuffix(lower, "-c"):
+		return stem[:len(stem)-len("-c")]
+	}
+	return stem
+}
+
+func normalizeNumber(s string) string {
+	s = strings.ToUpper(strings.TrimSpace(s))
+	s = strings.ReplaceAll(s, "-", "")
+	s = strings.ReplaceAll(s, "_", "")
+	return s
+}
+
+func (p *Plugin) processFile(ctx context.Context, cfg Config, pair DirPair, srcPath, stem, ext string, history *[]HistoryEntry) processResult {
+	baseName := filepath.Base(srcPath)
+	coreNumber := stripNumberTag(stem)
+	results, err := p.metatubeSearch(ctx, cfg, coreNumber)
+	if err != nil {
+		p.logWarn("MetaTube 查询失败", map[string]any{"file": baseName, "error": err.Error()})
+		p.appendHistory(history, HistoryEntry{File: baseName, Title: "查询失败: " + err.Error(), Success: false, Time: time.Now().Format("2006-01-02 15:04:05")})
+		return resultFailed
+	}
+	if len(results) == 0 {
+		p.appendHistory(history, HistoryEntry{File: baseName, Title: "未识别", Success: false, Time: time.Now().Format("2006-01-02 15:04:05")})
+		return resultFailed
+	}
+	var movie MetaMovie
+	matched := false
+	want := normalizeNumber(coreNumber)
+	for _, cand := range results {
+		if normalizeNumber(cand.Number) == want {
+			movie = cand
+			matched = true
+			break
+		}
+	}
+	if !matched {
+		candidates := make([]string, 0, 3)
+		for i, cand := range results {
+			if i >= 3 {
+				break
+			}
+			candidates = append(candidates, cand.Number)
+		}
+		p.appendHistory(history, HistoryEntry{File: baseName, Title: "番号不匹配(候选: " + strings.Join(candidates, ",") + ")", Success: false, Time: time.Now().Format("2006-01-02 15:04:05")})
+		return resultFailed
+	}
+	if movie.Provider == "" || movie.ID == "" {
+		p.appendHistory(history, HistoryEntry{File: baseName, Title: "数据不完整", Success: false, Time: time.Now().Format("2006-01-02 15:04:05")})
+		return resultFailed
+	}
+	if full, err := p.metatubeGetMovie(ctx, cfg, movie.Provider, movie.ID); err == nil && full != nil {
+		if full.ID == "" {
+			full.ID = movie.ID
+		}
+		if full.Provider == "" {
+			full.Provider = movie.Provider
+		}
+		if full.Number == "" {
+			full.Number = movie.Number
+		}
+		if full.Title == "" {
+			full.Title = movie.Title
+		}
+		movie = *full
+	}
+	title := movie.Title
+	if title == "" {
+		title = stem
+	}
+	if cfg.TranslateEnabled && title != "" {
+		if tr, err := p.metatubeTranslate(ctx, cfg, title); err == nil && tr != "" && tr != title {
+			title = tr
+		}
+	}
+	number := movie.Number
+	if number == "" {
+		number = stem
+	}
+	numClean := reCleanNumber.ReplaceAllString(number, "_")
+	suffixTag := ""
+	lowerStem := strings.ToLower(stem)
+	switch {
+	case strings.HasSuffix(lowerStem, "-uncensored"):
+		suffixTag = "-uncensored"
+	case strings.HasSuffix(lowerStem, "-uc"):
+		suffixTag = "-UC"
+	case strings.HasSuffix(lowerStem, "-c"):
+		suffixTag = "-C"
+	}
+	displayTitle := numClean
+	if title != "" && title != numClean {
+		displayTitle = numClean + " " + title
+	}
+	movie.Title = displayTitle
+	taggedNumber := numClean + suffixTag
+
+	if cfg.SkipExisting && existingContains(pair.Dst, numClean) {
+		p.logInfo(fmt.Sprintf("跳过已存在: %s (番号 %s 已在目标库)", baseName, numClean), nil)
+		return resultSkipped
+	}
+
+	relDir, err := filepath.Rel(pair.Src, filepath.Dir(srcPath))
+	if err != nil || strings.HasPrefix(relDir, "..") {
+		relDir = "."
+	}
+	destDir := filepath.Join(pair.Dst, relDir)
+	parentName := filepath.Base(filepath.Dir(srcPath))
+	if !strings.Contains(strings.ToLower(parentName), strings.ToLower(numClean)) {
+		destDir = filepath.Join(destDir, taggedNumber)
+	}
+	newName := taggedNumber + ext
+	destPath := filepath.Join(destDir, newName)
+	if _, err := os.Stat(destPath); err == nil {
+		p.logInfo(fmt.Sprintf("跳过已存在文件: %s", destPath), nil)
+		return resultSkipped
+	}
+	if err := os.MkdirAll(destDir, 0o777); err != nil {
+		p.logWarn("创建目标目录失败", map[string]any{"dir": destDir, "error": err.Error()})
+		p.appendHistory(history, HistoryEntry{File: baseName, Title: "目标目录创建失败: " + err.Error(), Success: false, Time: time.Now().Format("2006-01-02 15:04:05")})
+		return resultFailed
+	}
+	if err := placeFile(srcPath, destPath, cfg.OrganizeMode); err != nil {
+		p.logWarn("整理文件失败", map[string]any{"src": srcPath, "dest": destPath, "mode": cfg.OrganizeMode, "error": err.Error()})
+		p.appendHistory(history, HistoryEntry{File: baseName, Title: "整理失败: " + err.Error(), Success: false, Time: time.Now().Format("2006-01-02 15:04:05")})
+		return resultFailed
+	}
+	if cfg.WriteNFO {
+		if err := os.WriteFile(filepath.Join(destDir, numClean+".nfo"), []byte(buildNFO(movie, numClean)), 0o644); err != nil {
+			p.logWarn("写 NFO 失败", map[string]any{"dir": destDir, "error": err.Error()})
+		}
+	}
+	if cfg.DownloadImages {
+		p.downloadImages(ctx, cfg, movie.Provider, movie.ID, destDir, numClean)
+	}
+	if cfg.RefreshEmby && p.host != nil {
+		refreshPath := translateEmbyPath(cfg.EmbyPathMap, destDir)
+		if _, err := p.host.RefreshMediaServer(ctx, pluginsdk.MediaServerRefreshRequest{
+			Mode: pluginsdk.RefreshModeByPath,
+			Path: refreshPath,
+		}); err != nil {
+			p.logWarn("刷新 Emby 路径失败: "+refreshPath+" -> "+err.Error(), map[string]any{"path": refreshPath, "local_path": destDir})
+		} else {
+			p.logInfo("已刷新 Emby 路径: "+refreshPath, nil)
+		}
+	}
+	p.logInfo(fmt.Sprintf("番号整理完成: %s -> %s (%s)", srcPath, destPath, displayTitle), nil)
+	p.appendHistory(history, HistoryEntry{File: baseName + " -> " + newName, Title: displayTitle, Success: true, Time: time.Now().Format("2006-01-02 15:04:05")})
+	return resultOrganized
+}
+
+// translateEmbyPath 将插件侧路径前缀替换为 Emby 侧路径前缀（配置 emby_path_map，每行 源前缀:Emby前缀）。
+func translateEmbyPath(rawMap, p string) string {
+	bestSrc, bestDst := "", ""
+	for _, line := range strings.Split(rawMap, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || !strings.Contains(line, ":") {
+			continue
+		}
+		parts := strings.SplitN(line, ":", 2)
+		src := strings.TrimRight(strings.TrimSpace(parts[0]), "/")
+		dst := strings.TrimRight(strings.TrimSpace(parts[1]), "/")
+		if src == "" || dst == "" {
+			continue
+		}
+		if p == src || strings.HasPrefix(p, src+"/") {
+			if len(src) > len(bestSrc) {
+				bestSrc, bestDst = src, dst
+			}
+		}
+	}
+	if bestSrc == "" {
+		return p
+	}
+	return bestDst + strings.TrimPrefix(p, bestSrc)
+}
+
+func existingContains(root, number string) bool {
+	if number == "" {
+		return false
+	}
+	lowerNum := strings.ToLower(number)
+	found := false
+	_ = filepath.WalkDir(root, func(fp string, d os.DirEntry, err error) error {
+		if err != nil || found {
+			if err != nil {
+				return nil
+			}
+			return filepath.SkipDir
+		}
+		if fp == root {
+			return nil
+		}
+		if strings.Contains(strings.ToLower(d.Name()), lowerNum) {
+			found = true
+			return filepath.SkipAll
+		}
+		return nil
+	})
+	return found
+}
+
+func placeFile(src, dest, mode string) error {
+	switch mode {
+	case "move":
+		if err := os.Rename(src, dest); err == nil {
+			return nil
+		} else if !errors.Is(err, syscall.EXDEV) {
+			return err
+		}
+		if err := copyFile(src, dest); err != nil {
+			return err
+		}
+		return os.Remove(src)
+	case "copy":
+		return copyFile(src, dest)
+	case "softlink":
+		return os.Symlink(src, dest)
+	default:
+		return fmt.Errorf("未知整理方式: %s", mode)
+	}
+}
+
+func copyFile(src, dest string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	st, err := in.Stat()
+	if err != nil {
+		return err
+	}
+	out, err := os.OpenFile(dest, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, st.Mode().Perm())
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		out.Close()
+		return err
+	}
+	return out.Close()
+}
+
+func (p *Plugin) metatubeHeaders(cfg Config) map[string]string {
+	if cfg.MetatubeToken == "" {
+		return nil
+	}
+	return map[string]string{"Authorization": "Bearer " + cfg.MetatubeToken}
+}
+
+func (p *Plugin) metatubeSearch(ctx context.Context, cfg Config, query string) ([]MetaMovie, error) {
+	u := cfg.MetatubeURL + "/v1/movies/search?q=" + url.QueryEscape(query) + "&fallback=true"
+	var out struct {
+		Data []MetaMovie `json:"data"`
+	}
+	if err := p.getJSON(ctx, u, p.metatubeHeaders(cfg), &out); err != nil {
+		return nil, err
+	}
+	return out.Data, nil
+}
+
+func (p *Plugin) metatubeGetMovie(ctx context.Context, cfg Config, provider, movieID string) (*MetaMovie, error) {
+	u := cfg.MetatubeURL + "/v1/movies/" + url.PathEscape(provider) + "/" + url.PathEscape(movieID)
+	var out struct {
+		Data MetaMovie `json:"data"`
+	}
+	if err := p.getJSON(ctx, u, p.metatubeHeaders(cfg), &out); err != nil {
+		return nil, err
+	}
+	return &out.Data, nil
+}
+
+func (p *Plugin) metatubeTranslate(ctx context.Context, cfg Config, text string) (string, error) {
+	engine := cfg.TranslateEngine
+	if engine == "" {
+		engine = "GoogleFree"
+	}
+	vals := url.Values{"q": {text}, "from": {"auto"}, "to": {"zh"}, "engine": {engine}}
+	if cfg.TranslateParams != "" {
+		for _, pair := range strings.Split(cfg.TranslateParams, ",") {
+			pair = strings.TrimSpace(pair)
+			if i := strings.Index(pair, "="); i > 0 {
+				vals.Set(strings.TrimSpace(pair[:i]), strings.TrimSpace(pair[i+1:]))
+			}
+		}
+	}
+	u := cfg.MetatubeURL + "/v1/translate?" + vals.Encode()
+	var out struct {
+		Data struct {
+			TranslatedText string `json:"translatedText"`
+		} `json:"data"`
+		TranslatedText string `json:"translatedText"`
+	}
+	if err := p.getJSON(ctx, u, p.metatubeHeaders(cfg), &out); err != nil {
+		return "", err
+	}
+	if out.Data.TranslatedText != "" {
+		return out.Data.TranslatedText, nil
+	}
+	return out.TranslatedText, nil
+}
+
+func (p *Plugin) getJSON(ctx context.Context, u string, headers map[string]string, dst any) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return err
+	}
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	return json.NewDecoder(resp.Body).Decode(dst)
+}
+
+func (p *Plugin) downloadImages(ctx context.Context, cfg Config, provider, movieID, destDir, stem string) {
+	type imageJob struct {
+		key  string
+		name string
+	}
+	primaryName := "poster.jpg"
+	if cfg.CoverType == "thumb" {
+		primaryName = stem + "-thumb.jpg"
+	}
+	coverKey := cfg.CoverType
+	if coverKey == "" {
+		coverKey = "primary"
+	}
+	jobs := []imageJob{{key: coverKey, name: primaryName}, {key: "backdrop", name: "backdrop.jpg"}}
+	for _, job := range jobs {
+		u := cfg.MetatubeURL + "/v1/images/" + url.PathEscape(job.key) + "/" + url.PathEscape(provider) + "/" + url.PathEscape(movieID)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+		if err != nil {
+			continue
+		}
+		for k, v := range p.metatubeHeaders(cfg) {
+			req.Header.Set(k, v)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			p.logWarn("下载图片失败", map[string]any{"image": job.key, "error": err.Error()})
+			continue
+		}
+		if resp.StatusCode != http.StatusOK {
+			resp.Body.Close()
+			continue
+		}
+		data, rerr := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if rerr != nil {
+			continue
+		}
+		if werr := os.WriteFile(filepath.Join(destDir, job.name), data, 0o644); werr != nil {
+			p.logWarn("保存图片失败", map[string]any{"file": job.name, "error": werr.Error()})
+		}
+	}
+}
+
+func xmlEscape(s string) string {
+	var b strings.Builder
+	_ = xml.EscapeText(&b, []byte(s))
+	return b.String()
+}
+
+func buildNFO(info MetaMovie, defaultNumber string) string {
+	title := xmlEscape(info.Title)
+	if title == "" {
+		title = xmlEscape(defaultNumber)
+	}
+	number := info.Number
+	if number == "" {
+		number = defaultNumber
+	}
+	number = xmlEscape(number)
+	summary := xmlEscape(info.Summary)
+	var b strings.Builder
+	b.WriteString("<?xml version=\"1.0\" encoding=\"utf-8\" standalone=\"yes\"?>\n<movie>\n")
+	b.WriteString("  <title>" + title + "</title>\n")
+	b.WriteString("  <originaltitle>" + title + " (" + number + ")</originaltitle>\n")
+	b.WriteString("  <sorttitle>" + number + "</sorttitle>\n")
+	b.WriteString("  <plot>" + summary + "</plot>\n  <outline>" + summary + "</outline>\n")
+	b.WriteString("  <mpaa>R18+</mpaa>\n  <country>Japan</country>\n")
+	for _, g := range info.Genres {
+		b.WriteString("  <genre>" + xmlEscape(g) + "</genre>\n")
+	}
+	if d := xmlEscape(info.Director); d != "" {
+		b.WriteString("  <director>" + d + "</director>\n")
+	}
+	if m := xmlEscape(info.Maker); m != "" {
+		b.WriteString("  <studio>" + m + "</studio>\n")
+	}
+	if s := xmlEscape(info.Series); s != "" {
+		b.WriteString("  <tag>" + s + "</tag>\n")
+	}
+	if l := xmlEscape(info.Label); l != "" {
+		b.WriteString("  <label>" + l + "</label>\n")
+	}
+	for _, a := range info.Actors {
+		b.WriteString("  <actor>\n    <name>" + xmlEscape(a) + "</name>\n  </actor>\n")
+	}
+	if info.Score > 0 {
+		rating := fmt.Sprintf("%.1f", info.Score)
+		b.WriteString("  <rating>" + rating + "</rating>\n  <userrating>" + rating + "</userrating>\n")
+	}
+	if info.Runtime > 0 {
+		b.WriteString(fmt.Sprintf("  <runtime>%d</runtime>\n", info.Runtime))
+	}
+	if len(info.ReleaseDate) >= 4 {
+		b.WriteString("  <year>" + xmlEscape(info.ReleaseDate[:4]) + "</year>\n")
+	}
+	if info.ReleaseDate != "" {
+		b.WriteString("  <premiered>" + xmlEscape(info.ReleaseDate) + "</premiered>\n")
+	}
+	b.WriteString("  <id>" + number + "</id>\n  <num>" + number + "</num>\n")
+	b.WriteString("  <uniqueid type=\"metatube\" default=\"true\">" + number + "</uniqueid>\n")
+	if h := xmlEscape(info.Homepage); h != "" {
+		b.WriteString("  <homepage>" + h + "</homepage>\n")
+	}
+	if c := xmlEscape(info.CoverURL); c != "" {
+		b.WriteString("  <art>\n    <poster>" + c + "</poster>\n  </art>\n")
+	}
+	b.WriteString("</movie>\n")
+	return b.String()
+}
+
+func (p *Plugin) configFilePath() string { return filepath.Join(p.dataDir, "config.json") }
+func (p *Plugin) historyFilePath() string { return filepath.Join(p.dataDir, "history.json") }
+
+func (p *Plugin) loadLocalConfig() map[string]any {
+	if p.dataDir == "" {
+		return nil
+	}
+	raw, err := os.ReadFile(p.configFilePath())
+	if err != nil {
+		return nil
+	}
+	var m map[string]any
+	if json.Unmarshal(raw, &m) != nil {
+		return nil
+	}
+	return m
+}
+
+func (p *Plugin) saveLocalConfig(m map[string]any) error {
+	if p.dataDir == "" {
+		return errors.New("插件数据目录不可用")
+	}
+	if err := os.MkdirAll(p.dataDir, 0o755); err != nil {
+		return err
+	}
+	raw, err := json.MarshalIndent(m, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(p.configFilePath(), raw, 0o600)
+}
+
+func (p *Plugin) loadHistory(ctx context.Context) []HistoryEntry {
+	if p.dataDir != "" {
+		if raw, err := os.ReadFile(p.historyFilePath()); err == nil {
+			var hist []HistoryEntry
+			if json.Unmarshal(raw, &hist) == nil {
+				return hist
+			}
+		}
+	}
+	return nil
+}
+
+func (p *Plugin) appendHistory(hist *[]HistoryEntry, e HistoryEntry) {
+	*hist = append(*hist, e)
+	if len(*hist) > historyMaxItems {
+		*hist = (*hist)[len(*hist)-historyMaxItems:]
+	}
+}
+
+var historyMu sync.Mutex
+
+func (p *Plugin) saveHistory(ctx context.Context, hist []HistoryEntry) {
+	if p.dataDir == "" {
+		return
+	}
+	historyMu.Lock()
+	defer historyMu.Unlock()
+	raw, err := json.MarshalIndent(hist, "", "  ")
+	if err != nil {
+		return
+	}
+	_ = os.WriteFile(p.historyFilePath(), raw, 0o600)
+}
+
+func main() {
+	pluginsdk.Serve(&Plugin{})
+}

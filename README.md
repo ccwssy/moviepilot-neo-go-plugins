@@ -1,0 +1,76 @@
+# neogo-metascraper · 番号刮削整理（MoviePilot-Neo-Go 插件）
+
+MoviePilot-Neo-Go Plugin API v1 插件（Go 单二进制 + UDS）：扫描番号 `.strm`/视频文件 → MetaTube 识别与元数据 → 按番号重命名并归入 Emby 媒体库目录 → 写 NFO/海报 → 可选刷新 Emby。
+
+| 项 | 值 |
+|---|---|
+| 插件 ID | `MetaScraper` |
+| 名称 | 番号刮削整理 |
+| 运行形态 | `runtime: binary`（独立子进程 + Unix Domain Socket，Plugin API v1） |
+| 配置界面 | `ui.mode: json_schema`（宿主声明式渲染，侧栏入口「番号刮削整理」） |
+| 权限 | `mediaserver:write`（可选，仅用于 Emby 局部刷新） |
+| 最低核心版本 | `1.0.2` |
+| 当前版本 | `1.0.4` |
+
+## 功能
+
+- 定时（默认每 5 分钟，Cron id `scan`）或手动触发（WebUI「立即扫描」/ MCP `scan`）
+- 读取 `dir_config` 每行 `源目录:目标目录`；只处理后缀在 `extensions` 内且文件名（去后缀）命中 `keyword_pattern` 的文件（默认 `.strm`）
+- 调 MetaTube `/v1/movies/search` → `/v1/movies/{provider}/{id}` 获取番号与元数据（保留 `-C` / `-UC` / `-uncensored` 后缀标签）
+- `organize_mode`：`move`（默认）/ `copy` / `softlink`；目标路径 `目标目录/相对源目录/番号[-TAG]/番号[-TAG]<ext>`（父目录名已含番号时不建子目录）
+- 写 `番号.nfo`（title/sorttitle/plot/actors/genres/rating/year/premiered/uniqueid/art…），下载 `poster.jpg`（或 `番号-thumb.jpg`）与 `backdrop.jpg`
+- 可选标题翻译（MetaTube `/v1/translate`）
+- 可选整理后调宿主 `/host/v1/mediaserver/refresh` 局部刷新 Emby（需授权 `mediaserver:write`）
+- 整理历史落插件数据目录 `history.json`（保留最近 200 条）
+- MCP 工具：`plugin_MetaScraper_scan` / `plugin_MetaScraper_status` / `plugin_MetaScraper_history`
+
+## 配置
+
+配置文件：`$CONFIG_DIR/plugin_data/MetaScraper/config.json`，亦可在 WebUI 表单保存（`POST /api/v1/plugin/MetaScraper/action/config/save`）。
+
+| 字段 | 说明 |
+|---|---|
+| `enabled` | 启用（控制定时 Cron；手动扫描不受限） |
+| `dir_config` | 每行一对 `源目录:目标目录`（填插件进程可见路径，例如宿主容器内的挂载路径） |
+| `keyword_pattern` | 番号正则（对去后缀文件名 MatchString） |
+| `extensions` | 逗号分隔的待处理后缀，默认 `.strm` |
+| `organize_mode` | `move` / `copy` / `softlink` |
+| `metatube_url` | MetaTube 服务地址（示例 `http://metatube:8080`） |
+| `metatube_token` | 可选 Bearer Token |
+| `download_images` / `cover_type` | 是否下载海报；`primary` → `poster.jpg`、`thumb` → `番号-thumb.jpg` |
+| `write_nfo` | 是否写 `番号.nfo` |
+| `skip_existing` | 目标目录内已存在含番号的名字时跳过 |
+| `refresh_emby` | 整理后刷新 Emby 路径（需先授权 `mediaserver:write`，未授权仅告警不阻塞） |
+| `emby_path_map` | 每行 `插件路径前缀:Emby路径前缀`，把插件侧目标路径换成 Emby 媒体库侧路径（示例 `/clouddata/movies/<库名>:/clouddata/<库名>`） |
+| `translate_enabled` / `translate_engine` / `translate_params` | MetaTube 标题翻译（可选） |
+
+## 安装
+
+**Release 包**：在 Releases 下载对应架构的 `MetaScraper-<版本>-<平台>.tar.gz`，再在 neogo WebUI → 插件 → 本地上传安装。启用 `refresh_emby` 前在插件卡片授权 `mediaserver:write`。
+
+**手动部署**：
+
+```bash
+CGO_ENABLED=0 go build -trimpath -ldflags '-s -w' -o metascraper .
+mkdir -p "$CONFIG_DIR/plugins/MetaScraper"
+install -m 755 metascraper "$CONFIG_DIR/plugins/MetaScraper/metascraper"
+install -m 644 manifest.yaml "$CONFIG_DIR/plugins/MetaScraper/manifest.yaml"
+# 之后在 WebUI 重载插件或重启宿主
+```
+
+## 兼容性
+
+- Plugin API v1（`runtime: binary`），`min_core_version: 1.0.2`。
+- 依赖 `github.com/4Nest/moviepilot-neo-go/pkg/pluginsdk`：`go.mod` 暂固定为跟踪上游 `main` 的伪版本；上游发布 `pkg/pluginsdk/v*` tag 后可改为正式版本。
+- 插件进程不读写宿主数据库、`app.env` 与站点凭据；所有宿主能力经 `/host/v1/*` 与 `manifest.yaml` 声明权限。
+
+## 构建与测试
+
+```bash
+CGO_ENABLED=0 go vet ./...
+CGO_ENABLED=0 go test ./...
+```
+
+## 许可证
+
+AGPL-3.0（见 [LICENSE](LICENSE)）。

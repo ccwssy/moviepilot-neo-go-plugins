@@ -67,7 +67,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           cp "$REG" registry.json
-          if git diff --quiet -- registry.json; then echo 'registry.json unchanged'; exit 0; fi
           git add registry.json
+          if git diff --cached --quiet; then echo 'registry.json unchanged'; exit 0; fi
           git commit -m "chore: update registry.json for ${TAG}"
           git push origin HEAD:main

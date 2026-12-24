@@ -3,7 +3,7 @@ runtime: binary
 id: MetaScraper
 storage_namespace: MetaScraper
 name: 番号刮削整理
-version: 1.0.7
+version: 1.0.8
 min_core_version: "1.0.2"
 description: 扫描番号 STRM/视频文件，通过 MetaTube 识别番号与元数据，按番号重命名并移动到指定 Emby 媒体库目录，写入 NFO/海报并刷新 Emby。
 author: ccwssy

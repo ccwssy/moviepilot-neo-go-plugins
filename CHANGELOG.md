@@ -1,5 +1,14 @@
 # Changelog
 
+## v1.1.1 — 2026-12-24
+
+- fix: MCP 工具 `plugin_MetaScraper_status` 返回的配置未脱敏 `ai_translate_api_key`（仅删了 `metatube_token`），AI 翻译 API Key 会明文回传给 MCP 调用方；现两把密钥都不回传
+- harden: AI API 地址校验须 `http(s)://` + 主机名（保存校验 + 运行期兜底）；AI 翻译简介按 4000 字符句界分段（此前整段送无上限）
+- harden: MetaTube JSON 请求 30s / 图片下载 60s 单请求超时（此前用 `http.DefaultClient` 无超时，仅靠 ctx）
+- harden: `saveLocalConfig` 改 tmp 0600 + rename 原子写并收紧已有 config.json 权限（此前 `os.WriteFile` 不收紧旧文件权限）
+- docs: README 当前版本与 manifest 版本号对齐到 1.1.1（此前停留在 1.0.6）；`Manifest()` 兜底版本号同步（此前写死 1.0.6）
+- docs: README 补充删目标库后清 `skip_cache.json`（或关 `skip_repeat_cache`）说明；`.gitignore` 忽略 `plugins/*/AGENTS.md`
+
 ## v1.1.0 — 2026-12-24
 
 - feat: `skip_existing` 变体感知——按「番号 + 版本标签」判重，同番号不同版本（`-C` / `-U` / `-UC` / `_restored` / `-LTX` / `-4K` 等）互不跳过，各自保留

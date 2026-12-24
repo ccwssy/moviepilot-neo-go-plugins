@@ -8,6 +8,7 @@ dist/
 # 内部文档（含内部约定与架构细节，不入公开仓）
 /ARCHITECTURE.md
 /AGENTS.md
+/plugins/*/AGENTS.md
 /docs/
 
 # 本地/环境文件

@@ -1,0 +1,58 @@
+api_version: 1
+runtime: binary
+id: MetaScraper
+storage_namespace: MetaScraper
+name: 番号刮削整理
+version: 1.0.4
+min_core_version: "1.0.2"
+description: 扫描番号 STRM/视频文件，通过 MetaTube 识别番号与元数据，按番号重命名并移动到指定 Emby 媒体库目录，写入 NFO/海报并刷新 Emby。
+author: ccwssy
+author_url: https://github.com/ccwssy
+label: 番号识别,文件整理,刮削
+order: 44
+auth_level: 1
+binary: metascraper
+permissions:
+  - mediaserver:write
+resources:
+  max_memory_mb: 128
+cron_jobs:
+  - id: scan
+    name: 定时扫描番号文件
+    expr: "*/5 * * * *"
+    action: /scan/run
+    description: 定时按配置的目录映射扫描并整理番号文件
+mcp_tools:
+  - name: scan
+    description: 立即按目录映射扫描番号 STRM/视频文件，查 MetaTube 后重命名、移动到 Emby 媒体库并写 NFO/海报
+    read_only: false
+    action: /mcp/scan
+    input_schema:
+      type: object
+      properties: {}
+  - name: status
+    description: 查看番号刮削整理插件配置（脱敏）与最近一次整理记录
+    read_only: true
+    action: /mcp/status
+    input_schema:
+      type: object
+      properties: {}
+  - name: history
+    description: 查询番号刮削整理历史记录（最近 N 条）
+    read_only: true
+    action: /mcp/history
+    input_schema:
+      type: object
+      properties:
+        limit:
+          type: integer
+          description: 可选，返回最近 N 条记录
+sidebar_nav:
+  - nav_key: main
+    title: 番号刮削整理
+    icon: sparkles
+    section: organize
+    permission: manage
+    order: 51
+ui:
+  mode: json_schema

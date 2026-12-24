@@ -47,6 +47,17 @@ const (
 	httpImageTimeout = 60 * time.Second
 )
 
+// 默认番号识别规则（配置项空/缺失时的兜底；运行时值仍以 config.json 为准）。
+const (
+	// legacyKeywordPattern 是 v1.1.1 及之前的默认番号正则：读取到该字面量时自动迁移到 defaultKeywordPattern。
+	legacyKeywordPattern = `(?i)^[a-z]{1,6}-?\d{2,5}(-[a-z0-9]+)?$`
+	// defaultKeywordPattern 默认番号正则：原规则 + FC2 分支（可带 PPV、可有 -_ 空格分隔、5~8 位数字）。
+	defaultKeywordPattern = `(?i)^(?:fc2[-_ ]?(?:ppv[-_ ]?)?\d{5,8}|[a-z]{1,6}-?\d{2,5}(?:-[a-z0-9]+)?)$`
+	// defaultTitleExtractPattern 长标题抽取正则：文件名不是纯番号（如 "(片商)(HBAD-394)长标题"）时，
+	// 从整串里搜候选番号，再用 keyword_pattern 锚定复验后采用。显式留空 = 关闭抽取。
+	defaultTitleExtractPattern = `(?i)(?:fc2[-_ ]?(?:ppv[-_ ]?)?\d{5,8}|[a-z]{2,6}-\d{2,5}(?:-[a-z0-9]+)?)`
+)
+
 var (
 	_ pluginsdk.Plugin              = (*Plugin)(nil)
 	_ pluginsdk.UISchemaPlugin      = (*Plugin)(nil)
@@ -63,23 +74,25 @@ var (
 
 // Config 全部运行参数来自宿主 PluginConfig:<ns>（不内联配置值）。
 type Config struct {
-	Enabled          bool   `json:"enabled"`
-	DirConfig        string `json:"dir_config"`
-	KeywordPattern   string `json:"keyword_pattern"`
-	Extensions       string `json:"extensions"`
-	OrganizeMode     string `json:"organize_mode"`
-	MetatubeURL      string `json:"metatube_url"`
-	MetatubeToken    string `json:"metatube_token"`
-	DownloadImages   bool   `json:"download_images"`
-	CoverType        string `json:"cover_type"`
-	SkipExisting     bool   `json:"skip_existing"`
-	SkipRepeatCache  bool   `json:"skip_repeat_cache"`
-	WriteNFO         bool   `json:"write_nfo"`
-	RefreshEmby      bool   `json:"refresh_emby"`
-	EmbyPathMap      string `json:"emby_path_map"`
-	TranslateEnabled bool   `json:"translate_enabled"`
-	TranslateEngine  string `json:"translate_engine"`
-	TranslateParams  string `json:"translate_params"`
+	Enabled        bool   `json:"enabled"`
+	DirConfig      string `json:"dir_config"`
+	KeywordPattern string `json:"keyword_pattern"`
+	// TitleExtractPattern 长标题抽取正则（空 = 关闭从长标题里抽取番号）。
+	TitleExtractPattern string `json:"title_extract_pattern"`
+	Extensions          string `json:"extensions"`
+	OrganizeMode        string `json:"organize_mode"`
+	MetatubeURL         string `json:"metatube_url"`
+	MetatubeToken       string `json:"metatube_token"`
+	DownloadImages      bool   `json:"download_images"`
+	CoverType           string `json:"cover_type"`
+	SkipExisting        bool   `json:"skip_existing"`
+	SkipRepeatCache     bool   `json:"skip_repeat_cache"`
+	WriteNFO            bool   `json:"write_nfo"`
+	RefreshEmby         bool   `json:"refresh_emby"`
+	EmbyPathMap         string `json:"emby_path_map"`
+	TranslateEnabled    bool   `json:"translate_enabled"`
+	TranslateEngine     string `json:"translate_engine"`
+	TranslateParams     string `json:"translate_params"`
 
 	// 翻译简介开关（旧配置无此键时跟随 translate_enabled）。
 	TranslateSummaryEnabled bool `json:"translate_summary_enabled"`
@@ -185,7 +198,7 @@ func (p *Plugin) Manifest() pluginsdk.Manifest {
 		APIVersion:       pluginsdk.CurrentAPIVersion,
 		ID:               pluginID,
 		Name:             "番号刮削整理",
-		Version:          "1.1.1",
+		Version:          "1.2.0",
 		Runtime:          pluginsdk.RuntimeBinary,
 		Binary:           "metascraper",
 		StorageNamespace: pluginID,
@@ -220,6 +233,13 @@ func configFromMap(m map[string]any) Config {
 	c.Enabled = asBool(m["enabled"])
 	c.DirConfig = asString(m["dir_config"])
 	c.KeywordPattern = asString(m["keyword_pattern"])
+	if c.KeywordPattern == legacyKeywordPattern {
+		c.KeywordPattern = defaultKeywordPattern
+	}
+	c.TitleExtractPattern = asString(m["title_extract_pattern"])
+	if _, ok := m["title_extract_pattern"]; !ok {
+		c.TitleExtractPattern = defaultTitleExtractPattern
+	}
 	c.Extensions = asString(m["extensions"])
 	c.OrganizeMode = asString(m["organize_mode"])
 	c.MetatubeURL = strings.TrimRight(asString(m["metatube_url"]), "/")
@@ -291,6 +311,7 @@ func (p *Plugin) cfgToMap(c Config) map[string]any {
 		"enabled":                   c.Enabled,
 		"dir_config":                c.DirConfig,
 		"keyword_pattern":           c.KeywordPattern,
+		"title_extract_pattern":     c.TitleExtractPattern,
 		"extensions":                c.Extensions,
 		"organize_mode":             c.OrganizeMode,
 		"metatube_url":              c.MetatubeURL,
@@ -382,7 +403,8 @@ func (p *Plugin) UISchema(ctx context.Context) (*pluginsdk.UISchema, error) {
 							{Key: "enabled", Label: "启用插件", Type: "boolean", Default: cfg.Enabled},
 							{Key: "write_nfo", Label: "写入 NFO", Type: "boolean", Default: cfg.WriteNFO},
 							{Key: "dir_config", Label: "目录映射（源:目标，每行一对）", Type: "textarea", Required: true, Default: cfg.DirConfig, Placeholder: "/data/dl/strm/115/番号:/data/movies/library/电影", Help: "源目录递归扫描；目标目录必须是 Emby 媒体库内的路径"},
-							{Key: "keyword_pattern", Label: "番号正则", Type: "regex", Required: true, ColSpan: 2, Default: cfg.KeywordPattern, Placeholder: `(?i)^[a-z]{2,6}-?\d{2,5}(-[a-z0-9]+)?$`, Help: "对文件名去掉后缀后的部分做匹配（会先剥离版本标签/站名前缀再匹配）；保留的后缀标签：-C / -U / -UC / -uncensored / -LTX / _Restored / _restored / -4K"},
+							{Key: "keyword_pattern", Label: "番号正则", Type: "regex", Required: true, ColSpan: 2, Default: cfg.KeywordPattern, Placeholder: defaultKeywordPattern, Help: "对文件名去掉后缀后的部分做匹配（会先剥离版本标签/站名前缀再匹配）；内置 FC2 分支（FC2-PPV-1234567 / FC2-1234567）；保留的后缀标签：-C / -U / -UC / -uncensored / -LTX / _Restored / _restored / -4K"},
+							{Key: "title_extract_pattern", Label: "长标题抽取正则（可留空关闭）", Type: "regex", ColSpan: 2, Default: cfg.TitleExtractPattern, Placeholder: defaultTitleExtractPattern, Help: "文件名含片商/标题（如 (HIBINO)(HBAD-394)长标题）时，从整串里搜候选番号并用番号正则复验；留空 = 只认纯番号文件名"},
 							{Key: "organize_mode", Label: "整理方式", Type: "select", Required: true, Default: mode, Help: "move 搬走源文件 / copy 保留源文件 / softlink 建软链", Options: []pluginsdk.UIOption{{Label: "移动（move）", Value: "move"}, {Label: "复制（copy）", Value: "copy"}, {Label: "软链接（softlink）", Value: "softlink"}}},
 							{Key: "extensions", Label: "待处理文件后缀", Type: "text", Required: true, Default: cfg.Extensions, Placeholder: ".strm", Help: "逗号分隔，建议仅 .strm 或 .strm,.mp4"},
 							{Key: "skip_existing", Label: "目标库已有番号时跳过", Type: "boolean", Default: cfg.SkipExisting, Help: "同番号不同版本（-C / -U / -UC / _restored 等）互不跳过"},
@@ -589,6 +611,11 @@ func (p *Plugin) handleConfigSave(ctx context.Context, req *pluginsdk.ActionRequ
 		if _, err := regexp.Compile(next.KeywordPattern); err != nil {
 			return pluginsdk.Fail("番号正则无效: " + err.Error())
 		}
+		if strings.TrimSpace(next.TitleExtractPattern) != "" {
+			if _, err := regexp.Compile(next.TitleExtractPattern); err != nil {
+				return pluginsdk.Fail("长标题抽取正则无效: " + err.Error())
+			}
+		}
 		if next.OrganizeMode != "move" && next.OrganizeMode != "copy" && next.OrganizeMode != "softlink" {
 			return pluginsdk.Fail("整理方式必须为 move/copy/softlink")
 		}
@@ -670,6 +697,12 @@ func (p *Plugin) scan(ctx context.Context, manual bool) (scanSummary, error) {
 	if err != nil {
 		return sum, fmt.Errorf("番号正则无效: %w", err)
 	}
+	var extractRx *regexp.Regexp
+	if strings.TrimSpace(cfg.TitleExtractPattern) != "" {
+		if extractRx, err = regexp.Compile(cfg.TitleExtractPattern); err != nil {
+			return sum, fmt.Errorf("长标题抽取正则无效: %w", err)
+		}
+	}
 	pairs := parseDirPairs(cfg.DirConfig)
 	if len(pairs) == 0 {
 		return sum, errors.New("目录映射为空或格式错误（每行应为 源目录:目标目录）")
@@ -703,9 +736,8 @@ func (p *Plugin) scan(ctx context.Context, manual bool) (scanSummary, error) {
 				return nil
 			}
 			stem := strings.TrimSuffix(filepath.Base(fp), filepath.Ext(fp))
-			matchCore, _ := splitStemTag(stem)
-			matchCore = stripSitePrefix(matchCore)
-			if !rx.MatchString(stem) && !rx.MatchString(matchCore) {
+			stemNumber, suffixTag := resolveStemNumber(stem, rx, extractRx)
+			if stemNumber == "" {
 				return nil
 			}
 			sum.Matched++
@@ -722,7 +754,7 @@ func (p *Plugin) scan(ctx context.Context, manual bool) (scanSummary, error) {
 					}
 				}
 			}
-			res := p.processFile(ctx, cfg, pair, fp, stem, ext, &history, tr)
+			res := p.processFile(ctx, cfg, pair, fp, stem, ext, stemNumber, suffixTag, &history, tr)
 			switch res {
 			case resultOrganized:
 				sum.Organized++
@@ -898,20 +930,74 @@ func nameVariantKey(name string) (core, tag string) {
 
 func normalizeNumber(s string) string {
 	s = strings.ToUpper(strings.TrimSpace(s))
-	s = strings.ReplaceAll(s, "-", "")
-	s = strings.ReplaceAll(s, "_", "")
+	s = strings.NewReplacer("-", "", "_", "", " ", "").Replace(s)
+	// FC2 PPV 前缀与 MetaTube 候选的 FC2-<id> 对齐（FC2-PPV-4819155 / FC2PPV4819155 / FC2-4819155 视为等价）。
+	if strings.HasPrefix(s, "FC2") {
+		s = strings.ReplaceAll(s, "PPV", "")
+	}
 	return s
 }
 
-func (p *Plugin) processFile(ctx context.Context, cfg Config, pair DirPair, srcPath, stem, ext string, history *[]HistoryEntry, tr *scanTrace) processResult {
+// resolveStemNumber 解析文件名 stem 的番号核心与版本标签：
+//  1. 先按原逻辑剥离版本标签与站名前缀，再用 keyword_pattern 锚定匹配文件名或核心；
+//  2. 都未命中且有长标题抽取正则时，从整串里搜候选，并用 keyword_pattern 锚定复验后采用。
+//
+// 返回空串表示该文件不是番号（跳过）。
+func resolveStemNumber(stem string, rx, extractRx *regexp.Regexp) (number, tag string) {
+	core, tag := splitStemTag(stem)
+	core = stripSitePrefix(core)
+	if rx.MatchString(stem) || rx.MatchString(core) {
+		return core, tag
+	}
+	if extractRx == nil {
+		return "", tag
+	}
+	for _, loc := range extractRx.FindAllStringIndex(stem, -1) {
+		candCore, candTag := splitStemTag(stem[loc[0]:loc[1]])
+		candCore = stripSitePrefix(candCore)
+		if candCore == "" || !rx.MatchString(candCore) {
+			continue
+		}
+		// 候选两侧紧邻番号字符（字母/数字/-）说明只是长串里被截断的一段
+		// （如 FC2-PPV-4819155 里的 "PPV-48191"），跳过。下划线/空格/括号视为分隔符。
+		if loc[0] > 0 && isNumWordByte(stem[loc[0]-1]) {
+			continue
+		}
+		if loc[1] < len(stem) && isNumWordByte(stem[loc[1]]) {
+			continue
+		}
+		if candTag != "" && tag == "" {
+			tag = candTag
+		}
+		return candCore, tag
+	}
+	return "", tag
+}
+
+// isNumWordByte 判断字节是否为番号字符（字母/数字/连字符），用于长标题候选的边界校验。
+func isNumWordByte(b byte) bool {
+	return b == '-' || (b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
+// metatubeSearchQuery 把番号转成适合 MetaTube 搜索的查询串：FC2 各种写法统一成 "FC2-<id>"。
+func metatubeSearchQuery(number string) string {
+	compact := normalizeNumber(number)
+	if rest, ok := strings.CutPrefix(compact, "FC2"); ok && rest != "" {
+		if strings.IndexFunc(rest, func(r rune) bool { return r < '0' || r > '9' }) < 0 {
+			return "FC2-" + rest
+		}
+	}
+	return number
+}
+
+func (p *Plugin) processFile(ctx context.Context, cfg Config, pair DirPair, srcPath, stem, ext, stemNumber, suffixTag string, history *[]HistoryEntry, tr *scanTrace) processResult {
 	if tr != nil {
 		tr.lastSkipNum = ""
 		tr.lastOrganized = ""
 	}
 	baseName := filepath.Base(srcPath)
-	coreNumber, suffixTag := splitStemTag(stem)
-	coreNumber = stripSitePrefix(coreNumber)
-	results, err := p.metatubeSearch(ctx, cfg, coreNumber)
+	coreNumber := stemNumber
+	results, err := p.metatubeSearch(ctx, cfg, metatubeSearchQuery(coreNumber))
 	if err != nil {
 		p.logWarn("MetaTube 查询失败", map[string]any{"file": baseName, "error": err.Error()})
 		p.appendHistory(history, HistoryEntry{File: baseName, Title: "查询失败: " + err.Error(), Success: false, Time: time.Now().Format("2006-01-02 15:04:05")})

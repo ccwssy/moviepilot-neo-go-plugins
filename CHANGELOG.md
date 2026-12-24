@@ -1,5 +1,13 @@
 # Changelog
 
+## v1.2.0 — 2026-12-24
+
+- feat: FC2 番号支持——`keyword_pattern` 默认值增加 FC2 分支（`FC2-PPV-4819155` / `FC2-4819155` / `FC2PPV4819155`，`-`/`_`/空格分隔均可，5~8 位数字）；MetaTube 查询串统一成 `FC2-<id>`；番号比对照忽略 `FC2` 后的 `PPV` 前缀（`FC2-PPV-4819155` 与 MetaTube 候选 `FC2-4819155` 判等）
+- feat: 长标题抽取——新增 `title_extract_pattern` 配置（默认开），文件名不是纯番号时（如 `(HIBINO)(HBAD-394)日文长标题`）从整串搜候选番号，再用 `keyword_pattern` 锚定复验后采用；候选两侧紧邻字母/数字/`-` 的截断片段（如 `FC2-PPV-4819155` 里的 `PPV-48191`）会被拒绝，`_`/空格/括号视为分隔符；候选再经 `splitStemTag`/`stripSitePrefix` 处理（`489155.com@[LTX模型破解]IPX-588-UC` → `IPX-588` + 标签 `-UC`）；显式留空 = 关闭
+- change: 配置页「目录与整理」Tab 新增「长标题抽取正则（可留空关闭）」通栏字段；番号正则 Help 说明 FC2 分支
+- change: 旧默认番号正则（v1.1.1 及之前的默认值）读取配置时自动迁移为新默认；旧配置无 `title_extract_pattern` 键时填默认值
+- test: `resolveStemNumber` / `normalizeNumber` / `metatubeSearchQuery` / 配置迁移 / UISchema 字段成对与类型检查（`plugins/metascraper/metascraper_test.go`）
+
 ## v1.1.1 — 2026-12-24
 
 - fix: MCP 工具 `plugin_MetaScraper_status` 返回的配置未脱敏 `ai_translate_api_key`（仅删了 `metatube_token`），AI 翻译 API Key 会明文回传给 MCP 调用方；现两把密钥都不回传

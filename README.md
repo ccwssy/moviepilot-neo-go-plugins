@@ -10,7 +10,7 @@ MoviePilot-Neo-Go Plugin API v1 插件（Go 单二进制 + UDS）：扫描番号
 | 配置界面 | `ui.mode: json_schema`（宿主声明式渲染，侧栏入口「番号刮削整理」） |
 | 权限 | `mediaserver:write`（可选，仅用于 Emby 局部刷新） |
 | 最低核心版本 | `1.0.2` |
-| 当前版本 | `1.1.1` |
+| 当前版本 | `1.2.0` |
 
 ## 依赖（需 MetaTube 配合）
 
@@ -25,6 +25,8 @@ MoviePilot-Neo-Go Plugin API v1 插件（Go 单二进制 + UDS）：扫描番号
 
 - 定时（默认每 5 分钟，Cron id `scan`）或手动触发（WebUI「立即扫描」/ MCP `scan`）
 - 读取 `dir_config` 每行 `源目录:目标目录`；只处理后缀在 `extensions` 内且文件名（去后缀）命中 `keyword_pattern` 的文件（默认 `.strm`）；匹配前会剥离版本标签（`-C` / `-U` / `-UC` / `-uncensored` / `-LTX` / `_Restored` / `_restored` / `-4K` 等，可叠加，统一规范为大写如 `-RESTORED`）与站名前缀（`xx.com@`）
+- 番号识别：默认 `keyword_pattern` 在原规则上带 FC2 分支（`FC2-PPV-4819155` / `FC2-4819155` / `FC2PPV4819155` 等写法，查询点位统一成 `FC2-<id>`，比对照 `FC2PPV` 前缀）；旧版默认正则值在读取配置时自动迁移到新默认
+- 长标题抽取：文件名不是纯番号（如 `(片商)(HBAD-394)日文长标题`）时，用 `title_extract_pattern` 从整串里搜候选番号，再用 `keyword_pattern` 锚定复验后采用（候选两侧紧邻字母/数字/`-`/`_` 的截断片段会被拒）；留空即关闭
 - 调 MetaTube `/v1/movies/search` → `/v1/movies/{provider}/{id}` 获取番号与元数据（版本标签规范化为 `-C` / `-U` / `-UC` / `-UNCENSORED` / `-RESTORED` / `-LTX` / `-4K` 等并保留）
 - `organize_mode`：`move`（默认）/ `copy` / `softlink`；目标路径 `目标目录/相对源目录/番号[-TAG]/番号[-TAG]<ext>`（父目录名已含番号时不建子目录）
 - 写 `番号.nfo`（title/sorttitle/plot/actors/genres/rating/year/premiered/uniqueid/art…），下载 `poster.jpg`（或 `番号-thumb.jpg`）与 `backdrop.jpg`
@@ -41,7 +43,8 @@ MoviePilot-Neo-Go Plugin API v1 插件（Go 单二进制 + UDS）：扫描番号
 |---|---|
 | `enabled` | 启用（控制定时 Cron；手动扫描不受限） |
 | `dir_config` | 每行一对 `源目录:目标目录`（填插件进程可见路径，例如宿主容器内的挂载路径） |
-| `keyword_pattern` | 番号正则（对去后缀文件名 MatchString；匹配前先剥离版本标签/站名前缀） |
+| `keyword_pattern` | 番号正则（对去后缀文件名 MatchString；匹配前先剥离版本标签/站名前缀；默认值内置 FC2 分支，v1.1.1 旧默认值自动迁移） |
+| `title_extract_pattern` | 长标题抽取正则（默认开）：文件名不是纯番号时从整串里搜候选并用 `keyword_pattern` 复验；留空 = 只认纯番号文件名 |
 | `extensions` | 逗号分隔的待处理后缀，默认 `.strm` |
 | `organize_mode` | `move` / `copy` / `softlink` |
 | `metatube_url` | MetaTube 服务地址（示例 `http://metatube:8080`） |
@@ -99,7 +102,7 @@ install -m 644 plugins/metascraper/manifest.yaml "$CONFIG_DIR/plugins/MetaScrape
 ├── plugins/
 │   └── metascraper/
 │       ├── main.go                        # 插件实现（Plugin API v1，binary + UDS）
-│       └── manifest.yaml                  # 插件清单（id: MetaScraper，version: 1.1.1）
+│       └── manifest.yaml                  # 插件清单（id: MetaScraper，version: 1.2.0）
 ├── registry.json                          # 插件源索引（由发布流水线自动更新）
 ├── CHANGELOG.md / LICENSE / README.md
 └── .github/workflows/release.yml          # 推 v* tag：validate → 4 架构打包 → Release + 回写 registry.json

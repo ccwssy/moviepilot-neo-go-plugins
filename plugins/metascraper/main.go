@@ -28,12 +28,18 @@ const (
 	pluginID        = "MetaScraper"
 	kvKeyHistory    = "history"
 	historyMaxItems = 200
+
+	// metatubeTokenMask 为密钥字段回显占位符：读取/保存响应只回掩码，提交空串或该掩码视为保持原值。
+	metatubeTokenMask = "********"
+	// 外部响应读取上限，防止异常响应打爆内存护栏。
+	maxJSONResponseBytes = 4 << 20
+	maxImageBytes        = 20 << 20
 )
 
 var (
-	_ pluginsdk.Plugin          = (*Plugin)(nil)
-	_ pluginsdk.UISchemaPlugin  = (*Plugin)(nil)
-	_ pluginsdk.CronPlugin      = (*Plugin)(nil)
+	_ pluginsdk.Plugin              = (*Plugin)(nil)
+	_ pluginsdk.UISchemaPlugin      = (*Plugin)(nil)
+	_ pluginsdk.CronPlugin          = (*Plugin)(nil)
 	_ pluginsdk.RuntimeStatusPlugin = (*Plugin)(nil)
 
 	// 旧 MetaTubeScraper 插件同款番号正则（可配置覆盖）。
@@ -101,6 +107,7 @@ type scanSummary struct {
 
 type Plugin struct {
 	mu      sync.RWMutex
+	scanMu  sync.Mutex // 扫描互斥：cron / 手动 / MCP 并发触发时仅保留一个执行
 	host    *pluginsdk.HostClient
 	cfg     Config
 	dataDir string
@@ -119,9 +126,9 @@ func (p *Plugin) Manifest() pluginsdk.Manifest {
 		APIVersion:       pluginsdk.CurrentAPIVersion,
 		ID:               pluginID,
 		Name:             "番号刮削整理",
-		Version:          "1.0.0",
+		Version:          "1.0.5",
 		Runtime:          pluginsdk.RuntimeBinary,
-		Binary:           "./metascraper",
+		Binary:           "metascraper",
 		StorageNamespace: pluginID,
 	}
 }
@@ -146,13 +153,10 @@ func (p *Plugin) currentConfig() Config {
 	return p.cfg
 }
 
-func (p *Plugin) applyConfigMap(m map[string]any) {
-	c := Config{}
+func configFromMap(m map[string]any) Config {
+	var c Config
 	if m == nil {
-		p.mu.Lock()
-		p.cfg = c
-		p.mu.Unlock()
-		return
+		return c
 	}
 	c.Enabled = asBool(m["enabled"])
 	c.DirConfig = asString(m["dir_config"])
@@ -170,6 +174,11 @@ func (p *Plugin) applyConfigMap(m map[string]any) {
 	c.TranslateEnabled = asBool(m["translate_enabled"])
 	c.TranslateEngine = asString(m["translate_engine"])
 	c.TranslateParams = asString(m["translate_params"])
+	return c
+}
+
+func (p *Plugin) applyConfigMap(m map[string]any) {
+	c := configFromMap(m)
 	p.mu.Lock()
 	p.cfg = c
 	p.mu.Unlock()
@@ -218,6 +227,15 @@ func (p *Plugin) cfgToMap(c Config) map[string]any {
 	}
 }
 
+// cfgToMapPublic 返回脱敏后的配置（metatube_token 仅回掩码占位符），用于 WebUI/接口响应。
+func (p *Plugin) cfgToMapPublic(c Config) map[string]any {
+	m := p.cfgToMap(c)
+	if strings.TrimSpace(c.MetatubeToken) != "" {
+		m["metatube_token"] = metatubeTokenMask
+	}
+	return m
+}
+
 func (p *Plugin) UISchema(_ context.Context) (*pluginsdk.UISchema, error) {
 	cfg := p.currentConfig()
 	mode := cfg.OrganizeMode
@@ -245,24 +263,24 @@ func (p *Plugin) UISchema(_ context.Context) (*pluginsdk.UISchema, error) {
 					{
 						ID:           "config",
 						Title:        "番号识别与刮削配置",
-						Description:  "目录映射每行一对 `源目录:目标目录`（容器内路径；宿主 /mnt/data/media→/clouddata，/mnt/moviedata/media→/media）。仅处理命中番号正则且后缀匹配的文件；命中后查 MetaTube 元数据，按番号重命名并执行 移动/复制/软链，写 NFO 与海报。",
+						Description:  "目录映射每行一对 `源目录:目标目录`（插件进程可见的容器内路径）。仅处理命中番号正则且后缀匹配的文件；命中后查 MetaTube 元数据，按番号重命名并执行 移动/复制/软链，写 NFO 与海报。",
 						Kind:         pluginsdk.SectionKindForm,
 						SubmitAction: "/config/save",
 						SubmitMethod: "POST",
 						Fields: []pluginsdk.UIFormField{
 							{Key: "enabled", Label: "启用插件", Type: "boolean", Default: cfg.Enabled},
-							{Key: "dir_config", Label: "目录映射（源:目标，每行一对）", Type: "textarea", Required: true, Default: cfg.DirConfig, Placeholder: "/clouddata/dl/strm/115/番号:/clouddata/movies/纯云盘/P18/电影/日韩电影", Help: "源目录递归扫描；目标目录必须是 Emby 媒体库内的路径"},
+							{Key: "dir_config", Label: "目录映射（源:目标，每行一对）", Type: "textarea", Required: true, Default: cfg.DirConfig, Placeholder: "/data/dl/strm/115/番号:/data/movies/library/电影", Help: "源目录递归扫描；目标目录必须是 Emby 媒体库内的路径"},
 							{Key: "keyword_pattern", Label: "番号正则", Type: "regex", Required: true, Default: cfg.KeywordPattern, Placeholder: `(?i)^[a-z]{2,6}-?\d{2,5}(-[a-z0-9]+)?$`, Help: "对文件名去掉后缀后的部分做匹配；-C/-UC/-uncensored 后缀会被保留"},
 							{Key: "extensions", Label: "待处理文件后缀", Type: "text", Required: true, Default: cfg.Extensions, Placeholder: ".strm", Help: "逗号分隔，建议仅 .strm 或 .strm, .mp4"},
 							{Key: "organize_mode", Label: "整理方式", Type: "select", Required: true, Default: mode, Options: []pluginsdk.UIOption{{Label: "移动（move）", Value: "move"}, {Label: "复制（copy）", Value: "copy"}, {Label: "软链接（softlink）", Value: "softlink"}}},
-							{Key: "metatube_url", Label: "MetaTube 服务地址", Type: "text", Required: true, Default: cfg.MetatubeURL, Placeholder: "http://192.168.2.4:8897"},
-							{Key: "metatube_token", Label: "MetaTube Token（可选）", Type: "password", Default: cfg.MetatubeToken},
+							{Key: "metatube_url", Label: "MetaTube 服务地址", Type: "text", Required: true, Default: cfg.MetatubeURL, Placeholder: "http://metatube:8080"},
+							{Key: "metatube_token", Label: "MetaTube Token（可选）", Type: "password", Default: "", Placeholder: "留空表示保持不变", Help: "已配置时不回显；留空或保持掩码表示不修改"},
 							{Key: "cover_type", Label: "海报类型", Type: "select", Default: cover, Options: []pluginsdk.UIOption{{Label: "主海报 primary", Value: "primary"}, {Label: "缩略图 thumb", Value: "thumb"}}},
 							{Key: "download_images", Label: "下载海报/背景图", Type: "boolean", Default: cfg.DownloadImages},
 							{Key: "write_nfo", Label: "写入 NFO", Type: "boolean", Default: cfg.WriteNFO},
 							{Key: "skip_existing", Label: "目标库已有番号时跳过", Type: "boolean", Default: cfg.SkipExisting},
 							{Key: "refresh_emby", Label: "整理后刷新 Emby 路径", Type: "boolean", Default: cfg.RefreshEmby},
-							{Key: "emby_path_map", Label: "Emby 路径映射（插件路径前缀:Emby路径前缀，每行一对）", Type: "textarea", Default: cfg.EmbyPathMap, Placeholder: "/clouddata/movies/纯云盘:/clouddata/纯云盘", Help: "宿主按 Emby 侧路径校验媒体库根；neogo 挂载 /clouddata＝宿主 media，Emby 挂载 /clouddata＝宿主 media/movies，故需去掉 movies 段"},
+							{Key: "emby_path_map", Label: "Emby 路径映射（插件路径前缀:Emby路径前缀，每行一对）", Type: "textarea", Default: cfg.EmbyPathMap, Placeholder: "/data/movies/library:/data/library", Help: "宿主按 Emby 侧路径校验媒体库根；每行把插件侧路径前缀替换为 Emby 侧路径前缀"},
 							{Key: "translate_enabled", Label: "翻译标题（MetaTube /v1/translate）", Type: "boolean", Default: cfg.TranslateEnabled},
 							{Key: "translate_engine", Label: "翻译引擎", Type: "text", Default: cfg.TranslateEngine, Placeholder: "GoogleFree"},
 							{Key: "translate_params", Label: "翻译额外参数（a=b,c=d）", Type: "text", Default: cfg.TranslateParams},
@@ -301,7 +319,7 @@ func (p *Plugin) HandleAction(ctx context.Context, req *pluginsdk.ActionRequest)
 	case "/config/save":
 		return p.handleConfigSave(ctx, req)
 	case "/config/get":
-		return pluginsdk.OK(p.cfgToMap(p.currentConfig()), "ok")
+		return pluginsdk.OK(p.cfgToMapPublic(p.currentConfig()), "ok")
 	case "/scan/run":
 		sum, err := p.scan(ctx, true)
 		if err != nil {
@@ -310,7 +328,7 @@ func (p *Plugin) HandleAction(ctx context.Context, req *pluginsdk.ActionRequest)
 		return pluginsdk.OK(sum, fmt.Sprintf("扫描完成：命中 %d，整理 %d，跳过 %d，失败 %d", sum.Matched, sum.Organized, sum.Skipped, sum.Failed))
 	case "/history/list", "/mcp/history":
 		return p.handleMCPHistory(ctx, req)
-	case "/mcp/scan":
+	case "/scan/mcp", "/mcp/scan":
 		sum, err := p.scan(ctx, false)
 		if err != nil {
 			return pluginsdk.Fail(err.Error())
@@ -364,18 +382,20 @@ func (p *Plugin) handleConfigSave(ctx context.Context, req *pluginsdk.ActionRequ
 	for k, v := range payload {
 		merged[k] = v
 	}
-	// 校验必填项（启用时才强制）。
-	probe := Config{}
-	p.applyConfigMap(merged)
-	probe = p.currentConfig()
-	if probe.Enabled {
-		if probe.DirConfig == "" || probe.KeywordPattern == "" || probe.Extensions == "" || probe.MetatubeURL == "" || probe.OrganizeMode == "" {
+	// 密钥字段：空串或掩码占位符视为保持原值，避免回显掩码/留空覆盖真实 Token。
+	if s := strings.TrimSpace(asString(merged["metatube_token"])); s == "" || s == metatubeTokenMask {
+		merged["metatube_token"] = p.currentConfig().MetatubeToken
+	}
+	// 先对临时副本校验，校验失败绝不污染当前内存配置。
+	next := configFromMap(merged)
+	if next.Enabled {
+		if next.DirConfig == "" || next.KeywordPattern == "" || next.Extensions == "" || next.MetatubeURL == "" || next.OrganizeMode == "" {
 			return pluginsdk.Fail("启用状态下必填：目录映射、番号正则、文件后缀、MetaTube 地址、整理方式")
 		}
-		if _, err := regexp.Compile(probe.KeywordPattern); err != nil {
+		if _, err := regexp.Compile(next.KeywordPattern); err != nil {
 			return pluginsdk.Fail("番号正则无效: " + err.Error())
 		}
-		if probe.OrganizeMode != "move" && probe.OrganizeMode != "copy" && probe.OrganizeMode != "softlink" {
+		if next.OrganizeMode != "move" && next.OrganizeMode != "copy" && next.OrganizeMode != "softlink" {
 			return pluginsdk.Fail("整理方式必须为 move/copy/softlink")
 		}
 	}
@@ -383,7 +403,7 @@ func (p *Plugin) handleConfigSave(ctx context.Context, req *pluginsdk.ActionRequ
 		return pluginsdk.Fail("保存配置失败: " + err.Error())
 	}
 	p.applyConfigMap(merged)
-	return pluginsdk.OK(p.cfgToMap(p.currentConfig()), "配置已保存")
+	return pluginsdk.OK(p.cfgToMapPublic(p.currentConfig()), "配置已保存")
 }
 
 func parseDirPairs(raw string) []DirPair {
@@ -423,8 +443,12 @@ func (p *Plugin) logInfo(msg string, fields map[string]any) { pluginsdk.LogInfo(
 func (p *Plugin) logWarn(msg string, fields map[string]any) { pluginsdk.LogWarn(msg, fields) }
 
 func (p *Plugin) scan(ctx context.Context, manual bool) (scanSummary, error) {
-	cfg := p.currentConfig()
 	var sum scanSummary
+	if !p.scanMu.TryLock() {
+		return sum, errors.New("已有扫描任务进行中，本次触发已跳过")
+	}
+	defer p.scanMu.Unlock()
+	cfg := p.currentConfig()
 	if !cfg.Enabled && !manual {
 		return sum, nil
 	}
@@ -621,7 +645,7 @@ func (p *Plugin) processFile(ctx context.Context, cfg Config, pair DirPair, srcP
 		p.logInfo(fmt.Sprintf("跳过已存在文件: %s", destPath), nil)
 		return resultSkipped
 	}
-	if err := os.MkdirAll(destDir, 0o777); err != nil {
+	if err := os.MkdirAll(destDir, 0o755); err != nil {
 		p.logWarn("创建目标目录失败", map[string]any{"dir": destDir, "error": err.Error()})
 		p.appendHistory(history, HistoryEntry{File: baseName, Title: "目标目录创建失败: " + err.Error(), Success: false, Time: time.Now().Format("2006-01-02 15:04:05")})
 		return resultFailed
@@ -823,7 +847,7 @@ func (p *Plugin) getJSON(ctx context.Context, u string, headers map[string]strin
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
-	return json.NewDecoder(resp.Body).Decode(dst)
+	return json.NewDecoder(io.LimitReader(resp.Body, maxJSONResponseBytes)).Decode(dst)
 }
 
 func (p *Plugin) downloadImages(ctx context.Context, cfg Config, provider, movieID, destDir, stem string) {
@@ -858,9 +882,13 @@ func (p *Plugin) downloadImages(ctx context.Context, cfg Config, provider, movie
 			resp.Body.Close()
 			continue
 		}
-		data, rerr := io.ReadAll(resp.Body)
+		data, rerr := io.ReadAll(io.LimitReader(resp.Body, maxImageBytes+1))
 		resp.Body.Close()
 		if rerr != nil {
+			continue
+		}
+		if len(data) > maxImageBytes {
+			p.logWarn("图片超过大小上限，已跳过", map[string]any{"image": job.key})
 			continue
 		}
 		if werr := os.WriteFile(filepath.Join(destDir, job.name), data, 0o644); werr != nil {
@@ -936,7 +964,7 @@ func buildNFO(info MetaMovie, defaultNumber string) string {
 	return b.String()
 }
 
-func (p *Plugin) configFilePath() string { return filepath.Join(p.dataDir, "config.json") }
+func (p *Plugin) configFilePath() string  { return filepath.Join(p.dataDir, "config.json") }
 func (p *Plugin) historyFilePath() string { return filepath.Join(p.dataDir, "history.json") }
 
 func (p *Plugin) loadLocalConfig() map[string]any {
@@ -969,15 +997,20 @@ func (p *Plugin) saveLocalConfig(m map[string]any) error {
 }
 
 func (p *Plugin) loadHistory(ctx context.Context) []HistoryEntry {
-	if p.dataDir != "" {
-		if raw, err := os.ReadFile(p.historyFilePath()); err == nil {
-			var hist []HistoryEntry
-			if json.Unmarshal(raw, &hist) == nil {
-				return hist
-			}
-		}
+	if p.dataDir == "" {
+		return nil
 	}
-	return nil
+	historyMu.Lock()
+	defer historyMu.Unlock()
+	raw, err := os.ReadFile(p.historyFilePath())
+	if err != nil {
+		return nil
+	}
+	var hist []HistoryEntry
+	if json.Unmarshal(raw, &hist) != nil {
+		return nil
+	}
+	return hist
 }
 
 func (p *Plugin) appendHistory(hist *[]HistoryEntry, e HistoryEntry) {
@@ -993,15 +1026,23 @@ func (p *Plugin) saveHistory(ctx context.Context, hist []HistoryEntry) {
 	if p.dataDir == "" {
 		return
 	}
-	historyMu.Lock()
-	defer historyMu.Unlock()
 	raw, err := json.MarshalIndent(hist, "", "  ")
 	if err != nil {
 		return
 	}
-	_ = os.WriteFile(p.historyFilePath(), raw, 0o600)
+	historyMu.Lock()
+	defer historyMu.Unlock()
+	// 原子写：先写临时文件再重命名，避免并发读取看到半截 JSON。
+	tmp := p.historyFilePath() + ".tmp"
+	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+		return
+	}
+	_ = os.Rename(tmp, p.historyFilePath())
 }
 
 func main() {
-	pluginsdk.Serve(&Plugin{})
+	if err := pluginsdk.Serve(&Plugin{}); err != nil {
+		fmt.Fprintf(os.Stderr, "metascraper: 插件服务异常退出: %v\n", err)
+		os.Exit(1)
+	}
 }

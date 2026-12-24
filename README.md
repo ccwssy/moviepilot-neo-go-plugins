@@ -10,7 +10,7 @@ MoviePilot-Neo-Go Plugin API v1 插件（Go 单二进制 + UDS）：扫描番号
 | 配置界面 | `ui.mode: json_schema`（宿主声明式渲染，侧栏入口「番号刮削整理」） |
 | 权限 | `mediaserver:write`（可选，仅用于 Emby 局部刷新） |
 | 最低核心版本 | `1.0.2` |
-| 当前版本 | `1.0.4` |
+| 当前版本 | `1.0.5` |
 
 ## 依赖（需 MetaTube 配合）
 
@@ -63,7 +63,7 @@ MoviePilot-Neo-Go Plugin API v1 插件（Go 单二进制 + UDS）：扫描番号
 CGO_ENABLED=0 go build -trimpath -ldflags '-s -w' -o metascraper ./plugins/metascraper
 mkdir -p "$CONFIG_DIR/plugins/MetaScraper"
 install -m 755 metascraper "$CONFIG_DIR/plugins/MetaScraper/metascraper"
-install -m 644 manifest.yaml "$CONFIG_DIR/plugins/MetaScraper/manifest.yaml"
+install -m 644 plugins/metascraper/manifest.yaml "$CONFIG_DIR/plugins/MetaScraper/manifest.yaml"
 # 之后在 WebUI 重载插件或重启宿主
 ```
 
@@ -72,6 +72,8 @@ install -m 644 manifest.yaml "$CONFIG_DIR/plugins/MetaScraper/manifest.yaml"
 - Plugin API v1（`runtime: binary`），`min_core_version: 1.0.2`。
 - 依赖 `github.com/4Nest/moviepilot-neo-go/pkg/pluginsdk`：`go.mod` 暂固定为跟踪上游 `main` 的伪版本；上游发布 `pkg/pluginsdk/v*` tag 后可改为正式版本。
 - 插件进程不读写宿主数据库、`app.env` 与站点凭据；所有宿主能力经 `/host/v1/*` 与 `manifest.yaml` 声明权限。
+- 插件以宿主容器内文件系统身份直接操作源目录与 Emby 媒体库目录（移动/复制/软链、写 NFO/海报），运行需容器内对应目录可写。
+- `metatube_token` 不回显：配置接口与页面只返回掩码占位符，提交留空/掩码表示保持原值。
 
 ## 仓库结构
 
@@ -81,7 +83,7 @@ install -m 644 manifest.yaml "$CONFIG_DIR/plugins/MetaScraper/manifest.yaml"
 ├── plugins/
 │   └── metascraper/
 │       ├── main.go                        # 插件实现（Plugin API v1，binary + UDS）
-│       └── manifest.yaml                  # 插件清单（id: MetaScraper，version: 1.0.4）
+│       └── manifest.yaml                  # 插件清单（id: MetaScraper，version: 1.0.5）
 ├── registry.json                          # 插件源索引（由发布流水线自动更新）
 ├── CHANGELOG.md / LICENSE / README.md
 └── .github/workflows/release.yml          # 推 v* tag：validate → 4 架构打包 → Release + 回写 registry.json

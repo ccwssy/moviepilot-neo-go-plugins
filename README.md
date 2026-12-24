@@ -54,6 +54,16 @@ MoviePilot-Neo-Go Plugin API v1 插件（Go 单二进制 + UDS）：扫描番号
 | `emby_path_map` | 每行 `插件路径前缀:Emby路径前缀`，把插件侧目标路径换成 Emby 媒体库侧路径（示例 `/clouddata/movies/<库名>:/clouddata/<库名>`） |
 | `translate_enabled` / `translate_engine` / `translate_params` | MetaTube 标题翻译（可选） |
 
+## 插件源（自定义加载 URL）
+
+在 neogo WebUI → 插件 → 添加自定义插件源，填下面的地址即可看到并安装/升级本插件（community 源，无签名）：
+
+```text
+https://raw.githubusercontent.com/ccwssy/moviepilot-neo-go-plugins/main/registry.json
+```
+
+> 对照：MoviePilot-Neo-Go 官方插件源内置为 `https://raw.githubusercontent.com/4Nest/moviepilot-neo-go-plugins/main/registry.json`（两者 registry.json 结构相同，区别仅在本源未签名、属 community 级）。
+
 ## 安装
 
 **Release 包**：在 Releases 下载对应架构的 `MetaScraper-<版本>-<平台>.tar.gz`，再在 neogo WebUI → 插件 → 本地上传安装。启用 `refresh_emby` 前在插件卡片授权 `mediaserver:write`。

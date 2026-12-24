@@ -745,7 +745,13 @@ func (p *Plugin) processFile(ctx context.Context, cfg Config, pair DirPair, srcP
 		title = stem
 	}
 	if cfg.TranslateEnabled && title != "" {
-		if tr, err := p.metatubeTranslate(ctx, cfg, title); err == nil && tr != "" && tr != title {
+		tr, err := p.metatubeTranslate(ctx, cfg, title)
+		switch {
+		case err != nil:
+			p.logWarn(fmt.Sprintf("[MetaScraper]标题翻译失败（保持原文）: %s: %v", baseName, err), nil)
+		case tr == "":
+			p.logWarn(fmt.Sprintf("[MetaScraper]标题翻译返回为空（保持原文）: %s", baseName), nil)
+		case tr != title:
 			title = tr
 		}
 	}
@@ -981,17 +987,22 @@ func (p *Plugin) metatubeTranslate(ctx context.Context, cfg Config, text string)
 	u := cfg.MetatubeURL + "/v1/translate?" + vals.Encode()
 	var out struct {
 		Data struct {
-			TranslatedText string `json:"translatedText"`
+			TranslatedText      string `json:"translated_text"`
+			TranslatedTextCamel string `json:"translatedText"`
 		} `json:"data"`
-		TranslatedText string `json:"translatedText"`
+		TranslatedText      string `json:"translated_text"`
+		TranslatedTextCamel string `json:"translatedText"`
 	}
 	if err := p.getJSON(ctx, u, p.metatubeHeaders(cfg), &out); err != nil {
 		return "", err
 	}
-	if out.Data.TranslatedText != "" {
-		return out.Data.TranslatedText, nil
+	// MetaTube 返回 translated_text（snake_case），同时兼容 translatedText（camelCase）
+	for _, v := range []string{out.Data.TranslatedText, out.Data.TranslatedTextCamel, out.TranslatedText, out.TranslatedTextCamel} {
+		if v != "" {
+			return v, nil
+		}
 	}
-	return out.TranslatedText, nil
+	return "", nil
 }
 
 func (p *Plugin) getJSON(ctx context.Context, u string, headers map[string]string, dst any) error {

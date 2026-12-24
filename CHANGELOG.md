@@ -1,5 +1,10 @@
 # Changelog
 
+## v1.0.7 — 2026-12-24
+
+- fix: 标题翻译从未生效——MetaTube `/v1/translate` 返回 `translated_text`（snake_case），插件按 `translatedText`（camelCase）解析得到空串后静默保留日文原文；现以 `translated_text` 为准并兼容 `translatedText`
+- change: 翻译失败或返回为空时打 WARN 日志（不再静默）
+
 ## v1.0.6 — 2026-12-24
 
 - change: 扫描日志汇总为单条 INFO（`[MetaScraper]定时/手动扫描完成：扫描 N 个文件，命中番号 N，整理 N，跳过 N（缓存命中 N），失败 N（耗时 x.xs）` + 跳过/整理样本）；不再逐文件刷「跳过已存在 / 番号整理完成 / 已刷新 Emby」；Warn/失败仍逐条输出

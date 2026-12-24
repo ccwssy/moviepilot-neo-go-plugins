@@ -1,12 +1,12 @@
 {
   "schema_version": 1,
   "name": "ccwssy Plugin Registry",
-  "updated_at": "2026-12-24T06:48:13Z",
+  "updated_at": "2026-12-24T06:54:01Z",
   "plugins": [
     {
       "id": "MetaScraper",
       "name": "番号刮削整理",
-      "version": "1.0.8",
+      "version": "1.0.9",
       "api_version": 1,
       "runtime": "binary",
       "description": "扫描番号 STRM/视频文件，通过 MetaTube 识别番号与元数据，按番号重命名并移动到指定 Emby 媒体库目录，写入 NFO/海报并刷新 Emby。",
@@ -20,24 +20,24 @@
       "requires": {},
       "artifacts": {
         "darwin/arm64": {
-          "url": "https://github.com/ccwssy/moviepilot-neo-go-plugins/releases/download/v1.0.8/MetaScraper-1.0.8-darwin-arm64.tar.gz",
-          "sha256": "043b13b1f8e2812880cd39dd0146f0584920e3b634ec8243a0144d9d9ba22f56",
-          "size": 3269092
+          "url": "https://github.com/ccwssy/moviepilot-neo-go-plugins/releases/download/v1.0.9/MetaScraper-1.0.9-darwin-arm64.tar.gz",
+          "sha256": "6cb0451251880e536b7be7b18f823e62b7f0de94acae5b21f1597e639b7263c2",
+          "size": 3276511
         },
         "linux/amd64": {
-          "url": "https://github.com/ccwssy/moviepilot-neo-go-plugins/releases/download/v1.0.8/MetaScraper-1.0.8-linux-amd64.tar.gz",
-          "sha256": "ab00f2e6b925be48ddc258a49af127b45661c9c81ec2f8e8b54d5de74e5bf6c8",
-          "size": 3498907
+          "url": "https://github.com/ccwssy/moviepilot-neo-go-plugins/releases/download/v1.0.9/MetaScraper-1.0.9-linux-amd64.tar.gz",
+          "sha256": "e5262cd33ad33c24faa6c787a01cd9d8d2ac6bb8854a3192962aa247ac4c143f",
+          "size": 3506062
         },
         "linux/arm/v7": {
-          "url": "https://github.com/ccwssy/moviepilot-neo-go-plugins/releases/download/v1.0.8/MetaScraper-1.0.8-linux-armv7.tar.gz",
-          "sha256": "d84fc11bc60c6859462be1feb3dbfbc7f372a5462c702b146ae92fb9ee83b37e",
-          "size": 3375045
+          "url": "https://github.com/ccwssy/moviepilot-neo-go-plugins/releases/download/v1.0.9/MetaScraper-1.0.9-linux-armv7.tar.gz",
+          "sha256": "64136e8ba6a6cd9ed7528a731cd0603a9035b6f61c16ddf6a85b3454d6795e4e",
+          "size": 3377960
         },
         "linux/arm64": {
-          "url": "https://github.com/ccwssy/moviepilot-neo-go-plugins/releases/download/v1.0.8/MetaScraper-1.0.8-linux-arm64.tar.gz",
-          "sha256": "283da17b9613abdca44f2092f8379240fcdcf850ea43ac2454fc3b2dd822fbab",
-          "size": 3151843
+          "url": "https://github.com/ccwssy/moviepilot-neo-go-plugins/releases/download/v1.0.9/MetaScraper-1.0.9-linux-arm64.tar.gz",
+          "sha256": "7caedc91e1b86c0c3102df98b45945f23dbcf9f31c92c64c28cc98fa8152f682",
+          "size": 3157298
         }
       }
     }

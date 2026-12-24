@@ -42,6 +42,9 @@ const (
 	scanSampleCap = 5
 	// historyTableRows 配置页「扫描与历史」表格展示的最近整理记录条数。
 	historyTableRows = 20
+	// 外部 HTTP 单请求超时（ctx 取消仍生效；避免对端无响应时无限阻塞）。
+	httpJSONTimeout  = 30 * time.Second
+	httpImageTimeout = 60 * time.Second
 )
 
 var (
@@ -52,6 +55,10 @@ var (
 
 	// 旧 MetaTubeScraper 插件同款番号正则（可配置覆盖）。
 	reCleanNumber = regexp.MustCompile(`[\\/:*?"<>|]`)
+
+	// 带单请求超时的客户端：MetaTube JSON（30s）与图片下载（60s）。
+	jsonHTTPClient  = &http.Client{Timeout: httpJSONTimeout}
+	imageHTTPClient = &http.Client{Timeout: httpImageTimeout}
 )
 
 // Config 全部运行参数来自宿主 PluginConfig:<ns>（不内联配置值）。
@@ -178,7 +185,7 @@ func (p *Plugin) Manifest() pluginsdk.Manifest {
 		APIVersion:       pluginsdk.CurrentAPIVersion,
 		ID:               pluginID,
 		Name:             "番号刮削整理",
-		Version:          "1.0.6",
+		Version:          "1.1.1",
 		Runtime:          pluginsdk.RuntimeBinary,
 		Binary:           "metascraper",
 		StorageNamespace: pluginID,
@@ -548,6 +555,7 @@ func (p *Plugin) handleMCPStatus(ctx context.Context) *pluginsdk.ActionResponse 
 	}
 	sanitized := p.cfgToMap(cfg)
 	delete(sanitized, "metatube_token")
+	delete(sanitized, "ai_translate_api_key")
 	return pluginsdk.OK(map[string]any{
 		"enabled":     cfg.Enabled,
 		"config":      sanitized,
@@ -590,6 +598,9 @@ func (p *Plugin) handleConfigSave(ctx context.Context, req *pluginsdk.ActionRequ
 		if next.AITranslateEnabled {
 			if next.AITranslateURL == "" || next.AITranslateModel == "" {
 				return pluginsdk.Fail("启用 AI 翻译时必填：AI API 地址、模型名")
+			}
+			if !isHTTPURL(next.AITranslateURL) {
+				return pluginsdk.Fail("AI API 地址需为 http:// 或 https:// 开头的完整地址")
 			}
 			if strings.TrimSpace(next.AITranslateParams) != "" {
 				var extra map[string]any
@@ -1220,6 +1231,9 @@ func (p *Plugin) metatubeTranslate(ctx context.Context, cfg Config, text string)
 // translateChunkRunes 单次请求 MetaTube /v1/translate 的字符上限：实测 ~3000 字会 500，1200 字以内正常。
 const translateChunkRunes = 800
 
+// aiTranslateChunkRunes AI 翻译（简介）单请求字符上限：AI 上下文大，按大块分段防超长文本整段送。
+const aiTranslateChunkRunes = 4000
+
 // metatubeTranslateLong 分段翻译长文本（简介），避免单次请求超长失败；按句界切分，整段失败即整体回退。
 // aiTranslationEnabled 以 translate_provider 为准；旧配置只有 ai_translate_enabled 布尔值时按它回退。
 func aiTranslationEnabled(cfg Config) bool {
@@ -1237,10 +1251,22 @@ func (p *Plugin) translateText(ctx context.Context, cfg Config, text string) (st
 	return p.metatubeTranslate(ctx, cfg, text)
 }
 
-// translateLong 简介等长文本翻译：AI 后端整段送；MetaTube 后端按 800 字符分段。
+// translateLong 简介等长文本翻译：AI 后端按 4000 字符分段（大块、句界切分）；MetaTube 后端按 800 字符分段。
 func (p *Plugin) translateLong(ctx context.Context, cfg Config, text string) (string, error) {
 	if aiTranslationEnabled(cfg) {
-		return p.aiTranslate(ctx, cfg, text)
+		chunks := splitTranslateChunks(text, aiTranslateChunkRunes)
+		if len(chunks) <= 1 {
+			return p.aiTranslate(ctx, cfg, text)
+		}
+		var out strings.Builder
+		for i, chunk := range chunks {
+			tr, err := p.aiTranslate(ctx, cfg, chunk)
+			if err != nil {
+				return "", fmt.Errorf("第 %d/%d 段: %w", i+1, len(chunks), err)
+			}
+			out.WriteString(tr)
+		}
+		return out.String(), nil
 	}
 	chunks := splitTranslateChunks(text, translateChunkRunes)
 	if len(chunks) <= 1 {
@@ -1259,11 +1285,20 @@ func (p *Plugin) translateLong(ctx context.Context, cfg Config, text string) (st
 
 const defaultAITranslatePrompt = "你是专业的日中翻译。把用户提供的日文内容翻译成简体中文，人名与番号保持原样，只输出译文本身，不要解释、不要加引号。"
 
+// isHTTPURL 校验地址为 http/https 且带主机名（AI 翻译地址等外部接口用）。
+func isHTTPURL(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != ""
+}
+
 // aiTranslate 调用 OpenAI 兼容 /chat/completions 接口翻译文本（参数由插件配置页 AI 翻译区自填）。
 func (p *Plugin) aiTranslate(ctx context.Context, cfg Config, text string) (string, error) {
 	base := strings.TrimRight(strings.TrimSpace(cfg.AITranslateURL), "/")
 	if base == "" {
 		return "", errors.New("未配置 AI 翻译 API 地址")
+	}
+	if !isHTTPURL(base) {
+		return "", errors.New("AI 翻译 API 地址无效（需 http:// 或 https:// 开头）")
 	}
 	model := strings.TrimSpace(cfg.AITranslateModel)
 	if model == "" {
@@ -1364,7 +1399,7 @@ func (p *Plugin) getJSON(ctx context.Context, u string, headers map[string]strin
 	for k, v := range headers {
 		req.Header.Set(k, v)
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := jsonHTTPClient.Do(req)
 	if err != nil {
 		return err
 	}
@@ -1398,7 +1433,7 @@ func (p *Plugin) downloadImages(ctx context.Context, cfg Config, provider, movie
 		for k, v := range p.metatubeHeaders(cfg) {
 			req.Header.Set(k, v)
 		}
-		resp, err := http.DefaultClient.Do(req)
+		resp, err := imageHTTPClient.Do(req)
 		if err != nil {
 			p.logWarn("下载图片失败", map[string]any{"image": job.key, "error": err.Error()})
 			continue
@@ -1518,7 +1553,15 @@ func (p *Plugin) saveLocalConfig(m map[string]any) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(p.configFilePath(), raw, 0o600)
+	// 原子写 + 收紧权限：tmp 新建 0600 后 rename，覆盖旧文件时同时修正历史遗留的宽松权限。
+	tmp := p.configFilePath() + ".tmp"
+	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmp, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, p.configFilePath())
 }
 
 func (p *Plugin) loadHistory(ctx context.Context) []HistoryEntry {

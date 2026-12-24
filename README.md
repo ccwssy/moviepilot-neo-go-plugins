@@ -10,7 +10,7 @@ MoviePilot-Neo-Go Plugin API v1 插件（Go 单二进制 + UDS）：扫描番号
 | 配置界面 | `ui.mode: json_schema`（宿主声明式渲染，侧栏入口「番号刮削整理」） |
 | 权限 | `mediaserver:write`（可选，仅用于 Emby 局部刷新） |
 | 最低核心版本 | `1.0.2` |
-| 当前版本 | `1.0.6` |
+| 当前版本 | `1.1.1` |
 
 ## 依赖（需 MetaTube 配合）
 
@@ -49,7 +49,7 @@ MoviePilot-Neo-Go Plugin API v1 插件（Go 单二进制 + UDS）：扫描番号
 | `download_images` / `cover_type` | 是否下载海报；`primary` → `poster.jpg`、`thumb` → `番号-thumb.jpg` |
 | `write_nfo` | 是否写 `番号.nfo` |
 | `skip_existing` | 目标库已存在「同番号 + 同版本标签」时跳过（同番号不同版本 `-C`/`-U`/`_restored` 等互不跳过，各自保留） |
-| `skip_repeat_cache` | 跳过记忆（默认开）：源文件指纹未变且上次已跳过的，后续扫描直接跳过（不查 MetaTube、不打明细日志）；源文件改动/新增会重新处理。缓存文件 `skip_cache.json` |
+| `skip_repeat_cache` | 跳过记忆（默认开）：源文件指纹未变且上次已跳过的，后续扫描直接跳过（不查 MetaTube、不打明细日志）；源文件改动/新增会重新处理。缓存文件 `skip_cache.json`；删了目标库条目想重扫时，关掉本开关或删除 `<数据目录>/skip_cache.json` |
 | `refresh_emby` | 整理后刷新 Emby 路径（需先授权 `mediaserver:write`，未授权仅告警不阻塞） |
 | `emby_path_map` | 每行 `插件路径前缀:Emby路径前缀`，把插件侧目标路径换成 Emby 媒体库侧路径（示例 `/clouddata/movies/<库名>:/clouddata/<库名>`） |
 | `translate_enabled` | 翻译标题开关（旧配置无 `translate_summary_enabled` 时简介也跟随它） |
@@ -99,7 +99,7 @@ install -m 644 plugins/metascraper/manifest.yaml "$CONFIG_DIR/plugins/MetaScrape
 ├── plugins/
 │   └── metascraper/
 │       ├── main.go                        # 插件实现（Plugin API v1，binary + UDS）
-│       └── manifest.yaml                  # 插件清单（id: MetaScraper，version: 1.0.6）
+│       └── manifest.yaml                  # 插件清单（id: MetaScraper，version: 1.1.1）
 ├── registry.json                          # 插件源索引（由发布流水线自动更新）
 ├── CHANGELOG.md / LICENSE / README.md
 └── .github/workflows/release.yml          # 推 v* tag：validate → 4 架构打包 → Release + 回写 registry.json

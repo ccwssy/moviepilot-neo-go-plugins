@@ -1,0 +1,45 @@
+{
+  "schema_version": 1,
+  "name": "ccwssy Plugin Registry",
+  "updated_at": "2026-12-24T03:26:38Z",
+  "plugins": [
+    {
+      "id": "MetaScraper",
+      "name": "番号刮削整理",
+      "version": "1.0.4",
+      "api_version": 1,
+      "runtime": "binary",
+      "description": "扫描番号 STRM/视频文件，通过 MetaTube 识别番号与元数据，按番号重命名并移动到指定 Emby 媒体库目录，写入 NFO/海报并刷新 Emby。",
+      "author": "ccwssy",
+      "author_url": "https://github.com/ccwssy",
+      "label": "番号识别,文件整理,刮削",
+      "min_core_version": "1.0.2",
+      "permissions": [
+        "mediaserver:write"
+      ],
+      "requires": {},
+      "artifacts": {
+        "darwin/arm64": {
+          "url": "https://github.com/ccwssy/neogo-metascraper/releases/download/v1.0.4/MetaScraper-1.0.4-darwin-arm64.tar.gz",
+          "sha256": "beef7fb56dadc4bed3a0dc325a8a72f0d68fa0b2be04d19b7b77a99b27044cd8",
+          "size": 3252979
+        },
+        "linux/amd64": {
+          "url": "https://github.com/ccwssy/neogo-metascraper/releases/download/v1.0.4/MetaScraper-1.0.4-linux-amd64.tar.gz",
+          "sha256": "99cbb3ef31aa5cbfa0dde3b75c5baa14d1fecdb0a45a178e938d42d2360c6062",
+          "size": 3479098
+        },
+        "linux/arm/v7": {
+          "url": "https://github.com/ccwssy/neogo-metascraper/releases/download/v1.0.4/MetaScraper-1.0.4-linux-armv7.tar.gz",
+          "sha256": "bcd1ce273c7cd3ecc6e1f6fe85a0281a1e3260de62fee53581c751c9ef43000d",
+          "size": 3358399
+        },
+        "linux/arm64": {
+          "url": "https://github.com/ccwssy/neogo-metascraper/releases/download/v1.0.4/MetaScraper-1.0.4-linux-arm64.tar.gz",
+          "sha256": "9ef1c96c4fd3432435973bd000b0b863b252be763939d7ce8e1e29e791d3e9ea",
+          "size": 3136966
+        }
+      }
+    }
+  ]
+}

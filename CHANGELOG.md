@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.0.6 — 2026-12-24
+
+- change: 扫描日志汇总为单条 INFO（`[MetaScraper]定时/手动扫描完成：扫描 N 个文件，命中番号 N，整理 N，跳过 N（缓存命中 N），失败 N（耗时 x.xs）` + 跳过/整理样本）；不再逐文件刷「跳过已存在 / 番号整理完成 / 已刷新 Emby」；Warn/失败仍逐条输出
+- feat: `skip_repeat_cache`（默认开启）：按源文件指纹（路径+大小+mtime）记住已跳过项，后续扫描直接跳过（不查 MetaTube、不刷日志）；缓存落 `<data_dir>/skip_cache.json`（上限 2000 条，超限按时间淘汰）
+- change: 扫描结果新增 `skipped_cached` / `elapsed_ms` 字段
+
 ## v1.0.5 — 2026-12-24
 
 - fix: 配置保存校验失败不再污染内存配置（先校验副本，通过后才落盘并生效）

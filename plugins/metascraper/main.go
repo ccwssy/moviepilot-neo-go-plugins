@@ -71,6 +71,14 @@ type Config struct {
 	TranslateEnabled bool   `json:"translate_enabled"`
 	TranslateEngine  string `json:"translate_engine"`
 	TranslateParams  string `json:"translate_params"`
+
+	// AI 翻译（OpenAI 兼容 /chat/completions，参数由用户在配置页自填）。
+	AITranslateEnabled bool   `json:"ai_translate_enabled"`
+	AITranslateURL     string `json:"ai_translate_url"`
+	AITranslateKey     string `json:"ai_translate_api_key"`
+	AITranslateModel   string `json:"ai_translate_model"`
+	AITranslatePrompt  string `json:"ai_translate_prompt"`
+	AITranslateParams  string `json:"ai_translate_params"`
 }
 
 type DirPair struct {
@@ -213,6 +221,12 @@ func configFromMap(m map[string]any) Config {
 	c.TranslateEnabled = asBool(m["translate_enabled"])
 	c.TranslateEngine = asString(m["translate_engine"])
 	c.TranslateParams = asString(m["translate_params"])
+	c.AITranslateEnabled = asBool(m["ai_translate_enabled"])
+	c.AITranslateURL = strings.TrimRight(asString(m["ai_translate_url"]), "/")
+	c.AITranslateKey = asString(m["ai_translate_api_key"])
+	c.AITranslateModel = asString(m["ai_translate_model"])
+	c.AITranslatePrompt = asString(m["ai_translate_prompt"])
+	c.AITranslateParams = asString(m["ai_translate_params"])
 	return c
 }
 
@@ -264,6 +278,12 @@ func (p *Plugin) cfgToMap(c Config) map[string]any {
 		"translate_enabled": c.TranslateEnabled,
 		"translate_engine":  c.TranslateEngine,
 		"translate_params":  c.TranslateParams,
+		"ai_translate_enabled": c.AITranslateEnabled,
+		"ai_translate_url":     c.AITranslateURL,
+		"ai_translate_api_key": c.AITranslateKey,
+		"ai_translate_model":   c.AITranslateModel,
+		"ai_translate_prompt":  c.AITranslatePrompt,
+		"ai_translate_params":  c.AITranslateParams,
 	}
 }
 
@@ -272,6 +292,9 @@ func (p *Plugin) cfgToMapPublic(c Config) map[string]any {
 	m := p.cfgToMap(c)
 	if strings.TrimSpace(c.MetatubeToken) != "" {
 		m["metatube_token"] = metatubeTokenMask
+	}
+	if strings.TrimSpace(c.AITranslateKey) != "" {
+		m["ai_translate_api_key"] = metatubeTokenMask
 	}
 	return m
 }
@@ -297,13 +320,13 @@ func (p *Plugin) UISchema(_ context.Context) (*pluginsdk.UISchema, error) {
 		},
 		Tabs: []pluginsdk.UITab{
 			{
-				ID:    "settings",
-				Label: "配置",
+				ID:    "basic",
+				Label: "目录与整理",
 				Sections: []pluginsdk.UISection{
 					{
 						ID:           "config",
-						Title:        "番号识别与刮削配置",
-						Description:  "目录映射每行一对 `源目录:目标目录`（插件进程可见的容器内路径）。仅处理命中番号正则且后缀匹配的文件；命中后查 MetaTube 元数据，按番号重命名并执行 移动/复制/软链，写 NFO 与海报。",
+						Title:        "番号识别与整理",
+						Description:  "目录映射每行一对 `源目录:目标目录`（插件进程可见的容器内路径）。仅处理命中番号正则且后缀匹配的文件；命中后查 MetaTube 元数据，按番号重命名并执行 移动/复制/软链。",
 						Kind:         pluginsdk.SectionKindForm,
 						SubmitAction: "/config/save",
 						SubmitMethod: "POST",
@@ -313,20 +336,64 @@ func (p *Plugin) UISchema(_ context.Context) (*pluginsdk.UISchema, error) {
 							{Key: "keyword_pattern", Label: "番号正则", Type: "regex", Required: true, Default: cfg.KeywordPattern, Placeholder: `(?i)^[a-z]{2,6}-?\d{2,5}(-[a-z0-9]+)?$`, Help: "对文件名去掉后缀后的部分做匹配；-C/-UC/-uncensored 后缀会被保留"},
 							{Key: "extensions", Label: "待处理文件后缀", Type: "text", Required: true, Default: cfg.Extensions, Placeholder: ".strm", Help: "逗号分隔，建议仅 .strm 或 .strm, .mp4"},
 							{Key: "organize_mode", Label: "整理方式", Type: "select", Required: true, Default: mode, Options: []pluginsdk.UIOption{{Label: "移动（move）", Value: "move"}, {Label: "复制（copy）", Value: "copy"}, {Label: "软链接（softlink）", Value: "softlink"}}},
+							{Key: "skip_existing", Label: "目标库已有番号时跳过", Type: "boolean", Default: cfg.SkipExisting},
+							{Key: "skip_repeat_cache", Label: "跳过已存在记忆（同文件不重复处理）", Type: "boolean", Default: cfg.SkipRepeatCache, Help: "源文件未变化且上次扫描已跳过（目标库已有番号）的，后续扫描直接跳过、不再查 MetaTube 也不打明细日志；源文件修改或新增会重新处理"},
+						},
+					},
+				},
+			},
+			{
+				ID:    "metatube",
+				Label: "MetaTube 刮削",
+				Sections: []pluginsdk.UISection{
+					{
+						ID:           "metatube",
+						Title:        "MetaTube 与媒体库写入",
+						Description:  "MetaTube 服务地址、海报类型、NFO 写入与 Emby 刷新。",
+						Kind:         pluginsdk.SectionKindForm,
+						SubmitAction: "/config/save",
+						SubmitMethod: "POST",
+						Fields: []pluginsdk.UIFormField{
 							{Key: "metatube_url", Label: "MetaTube 服务地址", Type: "text", Required: true, Default: cfg.MetatubeURL, Placeholder: "http://metatube:8080"},
 							{Key: "metatube_token", Label: "MetaTube Token（可选）", Type: "password", Default: "", Placeholder: "留空表示保持不变", Help: "已配置时不回显；留空或保持掩码表示不修改"},
 							{Key: "cover_type", Label: "海报类型", Type: "select", Default: cover, Options: []pluginsdk.UIOption{{Label: "主海报 primary", Value: "primary"}, {Label: "缩略图 thumb", Value: "thumb"}}},
 							{Key: "download_images", Label: "下载海报/背景图", Type: "boolean", Default: cfg.DownloadImages},
 							{Key: "write_nfo", Label: "写入 NFO", Type: "boolean", Default: cfg.WriteNFO},
-							{Key: "skip_existing", Label: "目标库已有番号时跳过", Type: "boolean", Default: cfg.SkipExisting},
-							{Key: "skip_repeat_cache", Label: "跳过已存在记忆（同文件不重复处理）", Type: "boolean", Default: cfg.SkipRepeatCache, Help: "源文件未变化且上次扫描已跳过（目标库已有番号）的，后续扫描直接跳过、不再查 MetaTube 也不打明细日志；源文件修改或新增会重新处理"},
 							{Key: "refresh_emby", Label: "整理后刷新 Emby 路径", Type: "boolean", Default: cfg.RefreshEmby},
 							{Key: "emby_path_map", Label: "Emby 路径映射（插件路径前缀:Emby路径前缀，每行一对）", Type: "textarea", Default: cfg.EmbyPathMap, Placeholder: "/data/movies/library:/data/library", Help: "宿主按 Emby 侧路径校验媒体库根；每行把插件侧路径前缀替换为 Emby 侧路径前缀"},
-							{Key: "translate_enabled", Label: "翻译标题（MetaTube /v1/translate）", Type: "boolean", Default: cfg.TranslateEnabled},
-							{Key: "translate_engine", Label: "翻译引擎", Type: "text", Default: cfg.TranslateEngine, Placeholder: "GoogleFree"},
-							{Key: "translate_params", Label: "翻译额外参数（a=b,c=d）", Type: "text", Default: cfg.TranslateParams},
 						},
 					},
+				},
+			},
+			{
+				ID:    "translate",
+				Label: "翻译",
+				Sections: []pluginsdk.UISection{
+					{
+						ID:           "translate",
+						Title:        "标题与简介翻译",
+						Description:  "开启后把标题与简介翻译成简体中文；默认走 MetaTube /v1/translate，开启「AI 翻译」后改用自填的 OpenAI 兼容接口。",
+						Kind:         pluginsdk.SectionKindForm,
+						SubmitAction: "/config/save",
+						SubmitMethod: "POST",
+						Fields: []pluginsdk.UIFormField{
+							{Key: "translate_enabled", Label: "翻译标题与简介", Type: "boolean", Default: cfg.TranslateEnabled},
+							{Key: "translate_engine", Label: "MetaTube 翻译引擎", Type: "text", Default: cfg.TranslateEngine, Placeholder: "GoogleFree"},
+							{Key: "translate_params", Label: "MetaTube 翻译额外参数（a=b,c=d）", Type: "text", Default: cfg.TranslateParams},
+							{Key: "ai_translate_enabled", Label: "使用 AI 翻译（OpenAI 兼容接口）", Type: "boolean", Default: cfg.AITranslateEnabled, Help: "开启后翻译标题与简介改用下方 AI API，不再走 MetaTube /v1/translate"},
+							{Key: "ai_translate_url", Label: "AI API 地址", Type: "text", Default: cfg.AITranslateURL, Placeholder: "https://api.deepseek.com/v1", Help: "OpenAI 兼容接口 base 地址，自动补 /chat/completions；也可直接填完整地址"},
+							{Key: "ai_translate_api_key", Label: "AI API Key", Type: "password", Default: "", Placeholder: "留空表示保持不变", Help: "已配置时不回显；留空或保持掩码表示不修改"},
+							{Key: "ai_translate_model", Label: "模型名", Type: "text", Default: cfg.AITranslateModel, Placeholder: "deepseek-chat"},
+							{Key: "ai_translate_prompt", Label: "系统提示词（可选）", Type: "textarea", Default: cfg.AITranslatePrompt, Placeholder: "留空使用默认提示词（把日文翻译成简体中文、只输出译文）"},
+							{Key: "ai_translate_params", Label: "AI 请求额外参数（JSON 对象，可选）", Type: "textarea", Default: cfg.AITranslateParams, Placeholder: `{"thinking":{"type":"disabled"}}`, Help: "合并进 /chat/completions 请求体，例如关闭思考"},
+						},
+					},
+				},
+			},
+			{
+				ID:    "scan",
+				Label: "扫描与历史",
+				Sections: []pluginsdk.UISection{
 					{
 						ID:          "scan",
 						Title:       "手动扫描",
@@ -427,6 +494,9 @@ func (p *Plugin) handleConfigSave(ctx context.Context, req *pluginsdk.ActionRequ
 	if s := strings.TrimSpace(asString(merged["metatube_token"])); s == "" || s == metatubeTokenMask {
 		merged["metatube_token"] = p.currentConfig().MetatubeToken
 	}
+	if s := strings.TrimSpace(asString(merged["ai_translate_api_key"])); s == "" || s == metatubeTokenMask {
+		merged["ai_translate_api_key"] = p.currentConfig().AITranslateKey
+	}
 	// 先对临时副本校验，校验失败绝不污染当前内存配置。
 	next := configFromMap(merged)
 	if next.Enabled {
@@ -438,6 +508,17 @@ func (p *Plugin) handleConfigSave(ctx context.Context, req *pluginsdk.ActionRequ
 		}
 		if next.OrganizeMode != "move" && next.OrganizeMode != "copy" && next.OrganizeMode != "softlink" {
 			return pluginsdk.Fail("整理方式必须为 move/copy/softlink")
+		}
+		if next.AITranslateEnabled {
+			if next.AITranslateURL == "" || next.AITranslateModel == "" {
+				return pluginsdk.Fail("启用 AI 翻译时必填：AI API 地址、模型名")
+			}
+			if strings.TrimSpace(next.AITranslateParams) != "" {
+				var extra map[string]any
+				if err := json.Unmarshal([]byte(next.AITranslateParams), &extra); err != nil {
+					return pluginsdk.Fail("AI 翻译额外参数需为 JSON 对象: " + err.Error())
+				}
+			}
 		}
 	}
 	if err := p.saveLocalConfig(merged); err != nil {
@@ -745,7 +826,7 @@ func (p *Plugin) processFile(ctx context.Context, cfg Config, pair DirPair, srcP
 		title = stem
 	}
 	if cfg.TranslateEnabled && title != "" {
-		tr, err := p.metatubeTranslate(ctx, cfg, title)
+		tr, err := p.translateText(ctx, cfg, title)
 		switch {
 		case err != nil:
 			p.logWarn(fmt.Sprintf("[MetaScraper]标题翻译失败（保持原文）: %s: %v", baseName, err), nil)
@@ -756,7 +837,7 @@ func (p *Plugin) processFile(ctx context.Context, cfg Config, pair DirPair, srcP
 		}
 	}
 	if cfg.TranslateEnabled && movie.Summary != "" {
-		ts, err := p.metatubeTranslateLong(ctx, cfg, movie.Summary)
+		ts, err := p.translateLong(ctx, cfg, movie.Summary)
 		switch {
 		case err != nil:
 			p.logWarn(fmt.Sprintf("[MetaScraper]简介翻译失败（保持原文）: %s: %v", baseName, err), nil)
@@ -1020,7 +1101,19 @@ func (p *Plugin) metatubeTranslate(ctx context.Context, cfg Config, text string)
 const translateChunkRunes = 800
 
 // metatubeTranslateLong 分段翻译长文本（简介），避免单次请求超长失败；按句界切分，整段失败即整体回退。
-func (p *Plugin) metatubeTranslateLong(ctx context.Context, cfg Config, text string) (string, error) {
+// translateText 按配置选择翻译后端：ai_translate_enabled 时走 AI（OpenAI 兼容），否则走 MetaTube /v1/translate。
+func (p *Plugin) translateText(ctx context.Context, cfg Config, text string) (string, error) {
+	if cfg.AITranslateEnabled {
+		return p.aiTranslate(ctx, cfg, text)
+	}
+	return p.metatubeTranslate(ctx, cfg, text)
+}
+
+// translateLong 简介等长文本翻译：AI 后端整段送；MetaTube 后端按 800 字符分段。
+func (p *Plugin) translateLong(ctx context.Context, cfg Config, text string) (string, error) {
+	if cfg.AITranslateEnabled {
+		return p.aiTranslate(ctx, cfg, text)
+	}
 	chunks := splitTranslateChunks(text, translateChunkRunes)
 	if len(chunks) <= 1 {
 		return p.metatubeTranslate(ctx, cfg, text)
@@ -1034,6 +1127,81 @@ func (p *Plugin) metatubeTranslateLong(ctx context.Context, cfg Config, text str
 		out.WriteString(tr)
 	}
 	return out.String(), nil
+}
+
+const defaultAITranslatePrompt = "你是专业的日中翻译。把用户提供的日文内容翻译成简体中文，人名与番号保持原样，只输出译文本身，不要解释、不要加引号。"
+
+// aiTranslate 调用 OpenAI 兼容 /chat/completions 接口翻译文本（参数由插件配置页 AI 翻译区自填）。
+func (p *Plugin) aiTranslate(ctx context.Context, cfg Config, text string) (string, error) {
+	base := strings.TrimRight(strings.TrimSpace(cfg.AITranslateURL), "/")
+	if base == "" {
+		return "", errors.New("未配置 AI 翻译 API 地址")
+	}
+	model := strings.TrimSpace(cfg.AITranslateModel)
+	if model == "" {
+		return "", errors.New("未配置 AI 翻译模型名")
+	}
+	u := base
+	if !strings.HasSuffix(u, "/chat/completions") {
+		u += "/chat/completions"
+	}
+	prompt := strings.TrimSpace(cfg.AITranslatePrompt)
+	if prompt == "" {
+		prompt = defaultAITranslatePrompt
+	}
+	body := map[string]any{
+		"model": model,
+		"messages": []map[string]string{
+			{"role": "system", "content": prompt},
+			{"role": "user", "content": text},
+		},
+		"temperature": 0.2,
+		"stream":      false,
+	}
+	if strings.TrimSpace(cfg.AITranslateParams) != "" {
+		if err := json.Unmarshal([]byte(cfg.AITranslateParams), &body); err != nil {
+			return "", fmt.Errorf("AI 翻译额外参数不是合法 JSON 对象: %w", err)
+		}
+	}
+	raw, err := json.Marshal(body)
+	if err != nil {
+		return "", err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, strings.NewReader(string(raw)))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if k := strings.TrimSpace(cfg.AITranslateKey); k != "" {
+		req.Header.Set("Authorization", "Bearer "+k)
+	}
+	client := &http.Client{Timeout: 90 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxJSONResponseBytes))
+	if err != nil {
+		return "", err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("HTTP %d: %s", resp.StatusCode, string(respBody[:min(len(respBody), 200)]))
+	}
+	var out struct {
+		Choices []struct {
+			Message struct {
+				Content string `json:"content"`
+			} `json:"message"`
+		} `json:"choices"`
+	}
+	if err := json.Unmarshal(respBody, &out); err != nil {
+		return "", err
+	}
+	if len(out.Choices) == 0 {
+		return "", errors.New("AI 翻译响应无 choices")
+	}
+	return strings.TrimSpace(out.Choices[0].Message.Content), nil
 }
 
 // splitTranslateChunks 按 rune 切分，尽量在句界（。！？!?\n.）断开。

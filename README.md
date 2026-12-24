@@ -28,14 +28,14 @@ MoviePilot-Neo-Go Plugin API v1 插件（Go 单二进制 + UDS）：扫描番号
 - 调 MetaTube `/v1/movies/search` → `/v1/movies/{provider}/{id}` 获取番号与元数据（保留 `-C` / `-UC` / `-uncensored` 后缀标签）
 - `organize_mode`：`move`（默认）/ `copy` / `softlink`；目标路径 `目标目录/相对源目录/番号[-TAG]/番号[-TAG]<ext>`（父目录名已含番号时不建子目录）
 - 写 `番号.nfo`（title/sorttitle/plot/actors/genres/rating/year/premiered/uniqueid/art…），下载 `poster.jpg`（或 `番号-thumb.jpg`）与 `backdrop.jpg`
-- 可选标题翻译（MetaTube `/v1/translate`）
+- 可选标题与简介翻译：默认走 MetaTube `/v1/translate`（简介长文本按 800 字分段）；开启 `ai_translate_enabled` 后改走自填的 OpenAI 兼容 `/chat/completions` 接口
 - 可选整理后调宿主 `/host/v1/mediaserver/refresh` 局部刷新 Emby（需授权 `mediaserver:write`）
 - 整理历史落插件数据目录 `history.json`（保留最近 200 条）
 - MCP 工具：`plugin_MetaScraper_scan` / `plugin_MetaScraper_status` / `plugin_MetaScraper_history`
 
 ## 配置
 
-配置文件：`$CONFIG_DIR/plugin_data/MetaScraper/config.json`，亦可在 WebUI 表单保存（`POST /api/v1/plugin/MetaScraper/action/config/save`）。
+配置文件：`$CONFIG_DIR/plugin_data/MetaScraper/config.json`，亦可在 WebUI 表单保存（`POST /api/v1/plugin/MetaScraper/action/config/save`）。WebUI 配置页按 Tab 分「目录与整理 / MetaTube 刮削 / 翻译 / 扫描与历史」。
 
 | 字段 | 说明 |
 |---|---|
@@ -52,7 +52,11 @@ MoviePilot-Neo-Go Plugin API v1 插件（Go 单二进制 + UDS）：扫描番号
 | `skip_repeat_cache` | 跳过记忆（默认开）：源文件指纹未变且上次已跳过的，后续扫描直接跳过（不查 MetaTube、不打明细日志）；源文件改动/新增会重新处理。缓存文件 `skip_cache.json` |
 | `refresh_emby` | 整理后刷新 Emby 路径（需先授权 `mediaserver:write`，未授权仅告警不阻塞） |
 | `emby_path_map` | 每行 `插件路径前缀:Emby路径前缀`，把插件侧目标路径换成 Emby 媒体库侧路径（示例 `/clouddata/movies/<库名>:/clouddata/<库名>`） |
-| `translate_enabled` / `translate_engine` / `translate_params` | MetaTube 标题翻译（可选） |
+| `translate_enabled` | 翻译开关（标题 + 简介） |
+| `translate_engine` / `translate_params` | MetaTube `/v1/translate` 引擎与额外参数（默认 `GoogleFree`） |
+| `ai_translate_enabled` | 开启后标题与简介翻译改走 AI（OpenAI 兼容接口），不再走 MetaTube `/v1/translate` |
+| `ai_translate_url` / `ai_translate_api_key` / `ai_translate_model` | AI API base 地址（自动补 `/chat/completions`，也可填完整地址）/ API Key（掩码回显，留空保持）/ 模型名 |
+| `ai_translate_prompt` / `ai_translate_params` | 系统提示词（留空用默认日中翻译提示）与额外请求体 JSON 对象（如 `{"thinking":{"type":"disabled"}}`） |
 
 ## 插件源（自定义加载 URL）
 

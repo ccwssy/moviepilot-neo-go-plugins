@@ -66,6 +66,8 @@ jobs:
           [ -n "$REG" ] || { echo 'registry.json not found'; exit 1; }
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          # 切到最新 main 基线再提交，避免 tag 指向历史提交时推送非快进被拒
+          git checkout -B main origin/main
           cp "$REG" registry.json
           git add registry.json
           if git diff --cached --quiet; then echo 'registry.json unchanged'; exit 0; fi

@@ -1,6 +1,6 @@
 # 构建产物
 /metascraper
-metascraper
+/plugins/metascraper/metascraper
 dist/
 *.tar.gz
 *.exe

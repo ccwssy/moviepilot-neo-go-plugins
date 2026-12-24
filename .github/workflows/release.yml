@@ -23,7 +23,7 @@ jobs:
     name: Validate & Pack (Plugin API v1)
     uses: 4Nest/moviepilot-neo-go/.github/workflows/plugin-pack.yml@main
     with:
-      plugin_dir: '.'
+      plugin_dir: 'plugins/metascraper'
       output_dir: 'dist/plugins'
       targets: 'linux/amd64,linux/arm64,linux/arm/v7,darwin/arm64'
       base_url: https://github.com/${{ github.repository }}/releases/download/${{ github.ref_type == 'tag' && github.ref_name || inputs.tag }}

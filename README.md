@@ -1,4 +1,4 @@
-# neogo-metascraper · 番号刮削整理（MoviePilot-Neo-Go 插件）
+# moviepilot-neo-go-plugins · 番号刮削整理（MoviePilot-Neo-Go 插件）
 
 MoviePilot-Neo-Go Plugin API v1 插件（Go 单二进制 + UDS）：扫描番号 `.strm`/视频文件 → MetaTube 识别与元数据 → 按番号重命名并归入 Emby 媒体库目录 → 写 NFO/海报 → 可选刷新 Emby。
 
@@ -11,6 +11,15 @@ MoviePilot-Neo-Go Plugin API v1 插件（Go 单二进制 + UDS）：扫描番号
 | 权限 | `mediaserver:write`（可选，仅用于 Emby 局部刷新） |
 | 最低核心版本 | `1.0.2` |
 | 当前版本 | `1.0.4` |
+
+## 依赖（需 MetaTube 配合）
+
+本插件**不自带刮削数据源**，只做识别、重命名、整理与写 NFO/海报，刮削元数据依赖外部 **MetaTube** 服务：
+
+- 需先部署并运行 MetaTube，把地址填进 `metatube_url`（示例 `http://metatube:8080`）；接口有鉴权时填 `metatube_token`。
+- 用到的 MetaTube 接口：`/v1/movies/search`、`/v1/movies/{provider}/{id}`、`/v1/images/{primary|thumb|backdrop}/{provider}/{id}`，可选 `/v1/translate`。
+- MetaTube 不可达或查不到番号时，源文件不移动（仅记录 history，下次扫描重试）。
+- 可选 Emby 局部刷新需宿主授权 `mediaserver:write`；未授权时扫描/改名/整理/NFO/海报照常工作。
 
 ## 功能
 

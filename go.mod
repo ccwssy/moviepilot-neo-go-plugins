@@ -1,4 +1,4 @@
-module github.com/ccwssy/neogo-metascraper
+module github.com/ccwssy/moviepilot-neo-go-plugins
 
 go 1.27
 

@@ -1,4 +1,4 @@
-// neogo-metascraper: MoviePilot-Neo-Go 插件（Plugin API v1，binary + UDS）。
+// moviepilot-neo-go-plugins: MoviePilot-Neo-Go 插件（Plugin API v1，binary + UDS）。
 // 功能：扫描源目录中命中「番号」正则的 .strm 文件 → MetaTube 查询/刮削 →
 // 移动/复制/软链到指定 Emby 媒体库目录 → 重命名为番号 → 写 NFO/海报 →
 // 调用宿主刷新 Emby 指定路径。

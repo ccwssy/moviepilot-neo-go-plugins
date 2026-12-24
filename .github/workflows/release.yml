@@ -21,7 +21,7 @@ concurrency:
 jobs:
   pack:
     name: Validate & Pack (Plugin API v1)
-    uses: 4Nest/moviepilot-neo-go/.github/workflows/plugin-pack.yml@main
+    uses: 4Nest/moviepilot-neo-go/.github/workflows/plugin-pack.yml@592445225064f219a77fd535c33dba06a15d2aa4
     with:
       plugin_dir: 'plugins/metascraper'
       output_dir: 'dist/plugins'

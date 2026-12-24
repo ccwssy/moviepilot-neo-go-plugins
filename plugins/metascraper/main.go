@@ -755,6 +755,17 @@ func (p *Plugin) processFile(ctx context.Context, cfg Config, pair DirPair, srcP
 			title = tr
 		}
 	}
+	if cfg.TranslateEnabled && movie.Summary != "" {
+		ts, err := p.metatubeTranslateLong(ctx, cfg, movie.Summary)
+		switch {
+		case err != nil:
+			p.logWarn(fmt.Sprintf("[MetaScraper]简介翻译失败（保持原文）: %s: %v", baseName, err), nil)
+		case ts == "":
+			p.logWarn(fmt.Sprintf("[MetaScraper]简介翻译返回为空（保持原文）: %s", baseName), nil)
+		case ts != movie.Summary:
+			movie.Summary = ts
+		}
+	}
 	number := movie.Number
 	if number == "" {
 		number = stem
@@ -1003,6 +1014,50 @@ func (p *Plugin) metatubeTranslate(ctx context.Context, cfg Config, text string)
 		}
 	}
 	return "", nil
+}
+
+// translateChunkRunes 单次请求 MetaTube /v1/translate 的字符上限：实测 ~3000 字会 500，1200 字以内正常。
+const translateChunkRunes = 800
+
+// metatubeTranslateLong 分段翻译长文本（简介），避免单次请求超长失败；按句界切分，整段失败即整体回退。
+func (p *Plugin) metatubeTranslateLong(ctx context.Context, cfg Config, text string) (string, error) {
+	chunks := splitTranslateChunks(text, translateChunkRunes)
+	if len(chunks) <= 1 {
+		return p.metatubeTranslate(ctx, cfg, text)
+	}
+	var out strings.Builder
+	for i, chunk := range chunks {
+		tr, err := p.metatubeTranslate(ctx, cfg, chunk)
+		if err != nil {
+			return "", fmt.Errorf("第 %d/%d 段: %w", i+1, len(chunks), err)
+		}
+		out.WriteString(tr)
+	}
+	return out.String(), nil
+}
+
+// splitTranslateChunks 按 rune 切分，尽量在句界（。！？!?\n.）断开。
+func splitTranslateChunks(text string, maxRunes int) []string {
+	runes := []rune(text)
+	var chunks []string
+	for len(runes) > 0 {
+		if len(runes) <= maxRunes {
+			chunks = append(chunks, string(runes))
+			break
+		}
+		cut := maxRunes
+		for k := maxRunes - 1; k >= maxRunes/2; k-- {
+			switch runes[k] {
+			case '。', '！', '？', '!', '?', '\n', '.':
+				cut = k + 1
+				goto done
+			}
+		}
+	done:
+		chunks = append(chunks, string(runes[:cut]))
+		runes = runes[cut:]
+	}
+	return chunks
 }
 
 func (p *Plugin) getJSON(ctx context.Context, u string, headers map[string]string, dst any) error {

@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.0.8 — 2026-12-24
+
+- feat: 简介（NFO `<plot>`/`<outline>`）标题同一开关 `translate_enabled` 下翻译为中文；长文本按 800 字符分段（MetaTube `/v1/translate` 约 3000 字会 500）并按句界切分，单段失败整体回退原文并打 WARN
+
 ## v1.0.7 — 2026-12-24
 
 - fix: 标题翻译从未生效——MetaTube `/v1/translate` 返回 `translated_text`（snake_case），插件按 `translatedText`（camelCase）解析得到空串后静默保留日文原文；现以 `translated_text` 为准并兼容 `translatedText`

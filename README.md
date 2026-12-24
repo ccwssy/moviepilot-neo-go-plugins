@@ -60,7 +60,7 @@ MoviePilot-Neo-Go Plugin API v1 插件（Go 单二进制 + UDS）：扫描番号
 **手动部署**：
 
 ```bash
-CGO_ENABLED=0 go build -trimpath -ldflags '-s -w' -o metascraper .
+CGO_ENABLED=0 go build -trimpath -ldflags '-s -w' -o metascraper ./plugins/metascraper
 mkdir -p "$CONFIG_DIR/plugins/MetaScraper"
 install -m 755 metascraper "$CONFIG_DIR/plugins/MetaScraper/metascraper"
 install -m 644 manifest.yaml "$CONFIG_DIR/plugins/MetaScraper/manifest.yaml"
@@ -73,10 +73,25 @@ install -m 644 manifest.yaml "$CONFIG_DIR/plugins/MetaScraper/manifest.yaml"
 - 依赖 `github.com/4Nest/moviepilot-neo-go/pkg/pluginsdk`：`go.mod` 暂固定为跟踪上游 `main` 的伪版本；上游发布 `pkg/pluginsdk/v*` tag 后可改为正式版本。
 - 插件进程不读写宿主数据库、`app.env` 与站点凭据；所有宿主能力经 `/host/v1/*` 与 `manifest.yaml` 声明权限。
 
+## 仓库结构
+
+```text
+.
+├── go.mod / go.sum                        # 模块根（module github.com/ccwssy/moviepilot-neo-go-plugins）
+├── plugins/
+│   └── metascraper/
+│       ├── main.go                        # 插件实现（Plugin API v1，binary + UDS）
+│       └── manifest.yaml                  # 插件清单（id: MetaScraper，version: 1.0.4）
+├── registry.json                          # 插件源索引（由发布流水线自动更新）
+├── CHANGELOG.md / LICENSE / README.md
+└── .github/workflows/release.yml          # 推 v* tag：validate → 4 架构打包 → Release + 回写 registry.json
+```
+
 ## 构建与测试
 
 ```bash
 CGO_ENABLED=0 go vet ./...
+CGO_ENABLED=0 go test ./plugins/metascraper/...
 CGO_ENABLED=0 go test ./...
 ```
 

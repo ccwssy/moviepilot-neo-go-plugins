@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.0.9 — 2026-12-24
+
+- feat: 新增 AI 翻译（OpenAI 兼容 `/chat/completions`）：配置页「翻译」Tab 自填 API 地址 / Key / 模型名 / 系统提示词 / 额外 JSON 参数；`ai_translate_enabled` 开启后标题与简介翻译走 AI，否则走 MetaTube `/v1/translate`；API Key 掩码回显、留空保持
+- feat: 配置页重构为 Tab 标签页：目录与整理 / MetaTube 刮削 / 翻译 / 扫描与历史（每个 Tab 一个表单，保存后合并进现有配置）
+- test: UISchema 4 个 Tab 字段与 cfgToMap 对齐、AI 翻译请求体/鉴权/额外参数/500 报错
+
 ## v1.0.8 — 2026-12-24
 
 - feat: 简介（NFO `<plot>`/`<outline>`）标题同一开关 `translate_enabled` 下翻译为中文；长文本按 800 字符分段（MetaTube `/v1/translate` 约 3000 字会 500）并按句界切分，单段失败整体回退原文并打 WARN

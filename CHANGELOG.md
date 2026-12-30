@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.3.0 — 2026-12-30
+
+- feat: 主仪表盘声明式卡片——manifest `ui.dashboard_widget`（`data_action: /dashboard/state`，json_schema 模式）；新增动作 `/dashboard/state` 返回脱敏快照：整理记录总数、失败数、启用状态、最近 5 条整理记录（时间/番号标题/结果，不含 `file` 源路径与密钥）。需宿主 v1.0.16+
+- feat: manifest `action_routes` 显式声明 `/scan` 前缀超时 600s、`min_role: admin`（宿主 v1.0.17+，不依赖宿主内置兜底白名单）
+- chore: SDK 升至 v1.0.17（`pluginsdk v0.0.0-20261229153208-704b28db4feb`）；`Manifest()` 兜底版本号改引用常量 `pluginVersion`
+- test: `TestManifestDashboardWidgetAndActionRoutes`（清单可解析、data_path 与快照字段对齐、action_routes 声明）、`TestDashboardStatePayload`（计数、时间倒序、不回传 file）
+
 ## v1.2.0 — 2026-12-24
 
 - feat: FC2 番号支持——`keyword_pattern` 默认值增加 FC2 分支（`FC2-PPV-4819155` / `FC2-4819155` / `FC2PPV4819155`，`-`/`_`/空格分隔均可，5~8 位数字）；MetaTube 查询串统一成 `FC2-<id>`；番号比对照忽略 `FC2` 后的 `PPV` 前缀（`FC2-PPV-4819155` 与 MetaTube 候选 `FC2-4819155` 判等）

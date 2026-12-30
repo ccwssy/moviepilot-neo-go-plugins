@@ -27,6 +27,7 @@ import (
 
 const (
 	pluginID        = "MetaScraper"
+	pluginVersion   = "1.3.0"
 	kvKeyHistory    = "history"
 	historyMaxItems = 200
 
@@ -42,6 +43,8 @@ const (
 	scanSampleCap = 5
 	// historyTableRows 配置页「扫描与历史」表格展示的最近整理记录条数。
 	historyTableRows = 20
+	// dashboardRecentLimit 主仪表盘卡片「最近整理」展示条数（与 manifest dashboard_widget table max_items 一致）。
+	dashboardRecentLimit = 5
 	// 外部 HTTP 单请求超时（ctx 取消仍生效；避免对端无响应时无限阻塞）。
 	httpJSONTimeout  = 30 * time.Second
 	httpImageTimeout = 60 * time.Second
@@ -198,7 +201,7 @@ func (p *Plugin) Manifest() pluginsdk.Manifest {
 		APIVersion:       pluginsdk.CurrentAPIVersion,
 		ID:               pluginID,
 		Name:             "番号刮削整理",
-		Version:          "1.2.0",
+		Version:          pluginVersion,
 		Runtime:          pluginsdk.RuntimeBinary,
 		Binary:           "metascraper",
 		StorageNamespace: pluginID,
@@ -548,6 +551,8 @@ func (p *Plugin) HandleAction(ctx context.Context, req *pluginsdk.ActionRequest)
 		return pluginsdk.OK(sum, fmt.Sprintf("扫描完成：命中 %d，整理 %d，跳过 %d，失败 %d", sum.Matched, sum.Organized, sum.Skipped, sum.Failed))
 	case "/mcp/status":
 		return p.handleMCPStatus(ctx)
+	case "/dashboard/state":
+		return p.handleDashboardState(ctx)
 	default:
 		return pluginsdk.JSON(http.StatusNotFound, pluginsdk.APIResponse{Success: false, Message: "未知插件动作: " + req.Action})
 	}
@@ -583,6 +588,28 @@ func (p *Plugin) handleMCPStatus(ctx context.Context) *pluginsdk.ActionResponse 
 		"config":      sanitized,
 		"history_n":   len(hist),
 		"last_record": last,
+	}, "ok")
+}
+
+// handleDashboardState 供主仪表盘声明式卡片（manifest ui.dashboard_widget，data_action: /dashboard/state）拉取快照。
+// 只回统计计数与脱敏后的最近记录（去 file 源路径），不暴露配置密钥。
+func (p *Plugin) handleDashboardState(ctx context.Context) *pluginsdk.ActionResponse {
+	hist := p.loadHistory(ctx)
+	failed := 0
+	for _, e := range hist {
+		if !e.Success {
+			failed++
+		}
+	}
+	recent := p.historyRows(ctx, dashboardRecentLimit)
+	for _, row := range recent {
+		delete(row, "file")
+	}
+	return pluginsdk.OK(map[string]any{
+		"enabled": p.currentConfig().Enabled,
+		"total":   len(hist),
+		"failed":  failed,
+		"recent":  recent,
 	}, "ok")
 }
 

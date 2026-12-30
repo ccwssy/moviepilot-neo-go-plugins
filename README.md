@@ -10,7 +10,7 @@ MoviePilot-Neo-Go Plugin API v1 插件（Go 单二进制 + UDS）：扫描番号
 | 配置界面 | `ui.mode: json_schema`（宿主声明式渲染，侧栏入口「番号刮削整理」） |
 | 权限 | `mediaserver:write`（可选，仅用于 Emby 局部刷新） |
 | 最低核心版本 | `1.0.2` |
-| 当前版本 | `1.2.0` |
+| 当前版本 | `1.3.0` |
 
 ## 依赖（需 MetaTube 配合）
 
@@ -22,6 +22,9 @@ MoviePilot-Neo-Go Plugin API v1 插件（Go 单二进制 + UDS）：扫描番号
 - 可选 Emby 局部刷新需宿主授权 `mediaserver:write`；未授权时扫描/改名/整理/NFO/海报照常工作。
 
 ## 功能
+
+- 主仪表盘卡片：manifest `ui.dashboard_widget` 声明式卡片（`data_action: /dashboard/state`，json_schema 模式，无需 `ui:esm`）——展示整理记录总数、失败数、启用状态与最近 5 条整理记录；快照动作脱敏（不回传源文件路径与密钥）。需宿主 v1.0.16+，旧宿主忽略未知清单字段
+- 动作路由超时：manifest `action_routes` 显式声明 `/scan` 前缀 `timeout_seconds: 600`、`min_role: admin`（宿主 v1.0.17+），不依赖宿主内置兜底白名单
 
 - 定时（默认每 5 分钟，Cron id `scan`）或手动触发（WebUI「立即扫描」/ MCP `scan`）
 - 读取 `dir_config` 每行 `源目录:目标目录`；只处理后缀在 `extensions` 内且文件名（去后缀）命中 `keyword_pattern` 的文件（默认 `.strm`）；匹配前会剥离版本标签（`-C` / `-U` / `-UC` / `-uncensored` / `-LTX` / `_Restored` / `_restored` / `-4K` 等，可叠加，统一规范为大写如 `-RESTORED`）与站名前缀（`xx.com@`）
@@ -102,7 +105,7 @@ install -m 644 plugins/metascraper/manifest.yaml "$CONFIG_DIR/plugins/MetaScrape
 ├── plugins/
 │   └── metascraper/
 │       ├── main.go                        # 插件实现（Plugin API v1，binary + UDS）
-│       └── manifest.yaml                  # 插件清单（id: MetaScraper，version: 1.2.0）
+│       └── manifest.yaml                  # 插件清单（id: MetaScraper，version: 1.3.0）
 ├── registry.json                          # 插件源索引（由发布流水线自动更新）
 ├── CHANGELOG.md / LICENSE / README.md
 └── .github/workflows/release.yml          # 推 v* tag：validate → 4 架构打包 → Release + 回写 registry.json

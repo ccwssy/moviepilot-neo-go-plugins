@@ -1,6 +1,10 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"regexp"
 	"testing"
 
@@ -143,5 +147,90 @@ func TestUISchemaPairs(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// TestManifestDashboardWidgetAndActionRoutes 校验 manifest.yaml 能被宿主 SDK 解析，
+// 且声明式仪表盘卡片的 data_action / data_path 与 handleDashboardState 输出字段、action_routes 声明一致。
+func TestManifestDashboardWidgetAndActionRoutes(t *testing.T) {
+	raw, err := os.ReadFile("manifest.yaml")
+	if err != nil {
+		t.Fatalf("读取 manifest.yaml 失败: %v", err)
+	}
+	m, err := pluginsdk.ParseManifest(raw)
+	if err != nil {
+		t.Fatalf("manifest.yaml 校验失败: %v", err)
+	}
+	if m.Version != pluginVersion {
+		t.Errorf("manifest version %q != pluginVersion %q", m.Version, pluginVersion)
+	}
+	ws := m.EffectiveDashboardWidgets()
+	if len(ws) != 1 {
+		t.Fatalf("期望 1 个 dashboard_widget，实际 %d", len(ws))
+	}
+	w := ws[0]
+	if w.Mode != pluginsdk.DashboardWidgetModeDeclarative {
+		t.Errorf("mode 期望 %s，实际 %q", pluginsdk.DashboardWidgetModeDeclarative, w.Mode)
+	}
+	if w.DataAction != "/dashboard/state" {
+		t.Errorf("data_action 期望 /dashboard/state，实际 %q", w.DataAction)
+	}
+	payloadKeys := map[string]bool{"total": true, "failed": true, "enabled": true, "recent": true}
+	for i, c := range w.Cards {
+		if c.DataPath != "" && !payloadKeys[c.DataPath] {
+			t.Errorf("第 %d 个卡片 data_path %q 不在 handleDashboardState 输出字段内", i+1, c.DataPath)
+		}
+	}
+	if len(m.ActionRoutes) != 1 {
+		t.Fatalf("期望 1 条 action_routes，实际 %d", len(m.ActionRoutes))
+	}
+	ar := m.ActionRoutes[0]
+	if ar.Prefix != "/scan" || ar.MinRole != "admin" || ar.TimeoutSeconds != pluginsdk.MaxActionRouteTimeoutSeconds {
+		t.Errorf("action_routes 声明异常: %+v", ar)
+	}
+}
+
+func TestDashboardStatePayload(t *testing.T) {
+	dir := t.TempDir()
+	p := &Plugin{dataDir: dir}
+	hist := []HistoryEntry{
+		{File: "/src/a.strm", Title: "HBAD-394", Success: true, Time: "2026-12-30 10:00:00"},
+		{File: "/src/b.strm", Title: "IPX-588", Success: false, Time: "2026-12-30 10:05:00"},
+		{File: "/src/c.strm", Title: "SSNI-290", Success: true, Time: "2026-12-30 10:10:00"},
+	}
+	raw, err := json.Marshal(hist)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "history.json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	resp := p.handleDashboardState(context.Background())
+	var out struct {
+		Success bool `json:"success"`
+		Data    struct {
+			Enabled bool             `json:"enabled"`
+			Total   int              `json:"total"`
+			Failed  int              `json:"failed"`
+			Recent  []map[string]any `json:"recent"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(resp.Body, &out); err != nil {
+		t.Fatalf("响应解析失败: %v (%s)", err, resp.Body)
+	}
+	if !out.Success {
+		t.Fatalf("success=false: %s", resp.Body)
+	}
+	if out.Data.Total != 3 || out.Data.Failed != 1 {
+		t.Errorf("计数不符: total=%d failed=%d", out.Data.Total, out.Data.Failed)
+	}
+	if len(out.Data.Recent) != 3 {
+		t.Fatalf("recent 期望 3 条，实际 %d", len(out.Data.Recent))
+	}
+	if out.Data.Recent[0]["title"] != "SSNI-290" {
+		t.Errorf("recent 应按时间倒序（最新在前），实际首条 %v", out.Data.Recent[0]["title"])
+	}
+	if _, leaked := out.Data.Recent[0]["file"]; leaked {
+		t.Error("recent 不应回传 file 源路径")
 	}
 }
